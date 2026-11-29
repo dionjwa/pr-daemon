@@ -82,7 +82,7 @@
         <tr><td>health probes, auto-restart</td><td class="yes">yes</td><td class="yes">yes</td></tr>
         <tr><td>an agent writes the feature</td><td class="yes">yes, from the issue text</td><td class="no">nothing to write: the code is already in the PR</td></tr>
         <tr><td>driven green against your <code>check</code></td><td class="yes">yes, before the PR opens</td><td class="yes">yes, before the review — the same fix rounds, committed and pushed to your branch</td></tr>
-        <tr><td>review by a fresh agent</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+        <tr><td>review steps (<code>[[review.steps]]</code>), each a fresh agent</td><td class="yes">yes</td><td class="yes">yes</td></tr>
         <tr><td><code>/pr-daemon</code> revisions, CI fixes, merging the base in</td><td class="yes">yes</td><td class="yes">yes</td></tr>
         <tr><td>teardown deletes the branch / closes the PR</td><td class="yes">yes, both</td><td class="never">never — it is your branch and your PR</td></tr>
       </tbody>
@@ -167,9 +167,25 @@ stateDiagram-v2
   state "merging the base in" as Merging
   state "needs your review" as Needs
   state "handed to you" as Yours
+  state "review steps" as Steps {
+    state "a step reviews (comment)" as StepComment
+    state "a step edits (edit)" as StepEdit
+    state "the builder implements it" as StepRevise
+    state "next step?" as StepNext <<choice>>
+    [*] --> StepComment
+    [*] --> StepEdit
+    StepComment --> StepRevise : it blocks, or lists follow-ups to just do (once)
+    StepComment --> StepNext : nothing to do
+    StepRevise --> StepNext : pushed
+    StepEdit --> StepNext : check passes: pushed, or fails: dropped
+    StepNext --> StepComment : more steps
+    StepNext --> StepEdit : more steps
+    StepNext --> [*] : last step
+  }
 
-  [*] --> Idle : the PR is open, previewed and reviewed
-  [*] --> Revising : the review blocks, or lists follow-ups to just do (once)
+  [*] --> Steps : the PR is open and previewed
+  Steps --> Idle : the last step is done
+  Idle --> Steps : a /pr-daemon steps comment
 
   Idle --> Revising : a /pr-daemon comment
   Revising --> Idle : pushed
@@ -194,7 +210,8 @@ stateDiagram-v2
   class Needs hold
   class Yours stop
 </pre>
-      <figcaption>pr-daemon never merges the PR itself. Every arrow out of this diagram is yours.</figcaption>
+      <figcaption>pr-daemon never merges the PR itself. Every arrow out of this diagram is yours. The review steps
+        are <code>[[review.steps]]</code> in config.toml, in order; with none, there is one: the review.</figcaption>
     </figure>
   </div>
 </section>

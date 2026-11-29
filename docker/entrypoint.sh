@@ -84,6 +84,22 @@ if [ -n "${PR_DAEMON_GIT_EMAIL:-}" ]; then as_user git config --global user.emai
 # ownership" to git, which then refuses to work in it at all.
 as_user git config --global --replace-all safe.directory "*" 2>/dev/null || true
 
+# ---------------------------------------------------------------- skills
+# Skills for the review steps ([[review.steps]] skills = [...]) live on the
+# config mount, in $CONFIG/skills/<name>/SKILL.md: backed up with config.toml
+# and edited from the host. Claude looks in ~/.claude/skills, and this home is
+# the image's own, so link it there. A real directory already in the way (a
+# Claude sync, an older image) is moved aside, never deleted.
+SKILLS="$CONFIG/skills"
+as_user mkdir -p "$SKILLS" "/home/$USER_NAME/.claude" 2>/dev/null || say "could not create $SKILLS: skills on the config mount won't be found"
+link="/home/$USER_NAME/.claude/skills"
+if [ -d "$link" ] && [ ! -L "$link" ]; then
+  as_user mv "$link" "$link.image-$(date +%s)" && say "moved the image's own $link aside: skills come from $SKILLS"
+fi
+if [ "$(readlink "$link" 2>/dev/null || true)" != "$SKILLS" ]; then
+  as_user ln -sfn "$SKILLS" "$link" && say "skills: $link -> $SKILLS ($(find "$SKILLS" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l | tr -d ' ') found)"
+fi
+
 # ---------------------------------------------------------------- go
 # A pr-daemon subcommand, or any other command (`docker compose run pr-daemon bash`).
 case "${1:-serve}" in

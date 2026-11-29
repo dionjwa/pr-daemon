@@ -18,13 +18,21 @@ get its stack and a review. One long-running process on the owner's machine
    project's check (`just pr-daemon-check`) and resumes the same session to fix
    failures, up to N rounds
 5. pushes and opens a PR with a description, screenshots and a preview link
-6. runs a **fresh** Claude session to review the PR (it sees only the PR), with
+6. runs the **review steps** (`[[review.steps]]`, default: the one review;
+   `pipeline.review()` runs one step per job, `nextStep()` queues the next,
+   state in kv `chain:<repo>#<pr>:<chain>`). Each is a **fresh** Claude
+   session (it sees only the PR) with its own prompt, skills (checked in its
+   log: `transcript.skillsUsed()`), model and mode. An `edit` step commits,
+   the check runs, and it is pushed or dropped (one fix round). A `comment`
+   step gets
    one automatic revise round if the verdict is `changes` **or** its
    follow-ups list anything under `### Just do` (`reviewWantsRevise()`). The
    reviewer sorts non-blocking follow-ups into `### Just do` (one obvious fix)
    and `### Needs a decision` (left for a human); the revise prompt's
    `{{FROM_REVIEW}}` tells the builder to do the first, leave the second, and
-   mark every item ✅ / ↩️ / 🙋 in its PR comment
+   mark every item ✅ / ↩️ / 🙋 in its PR comment. The revise's summary is
+   kept as `out/…/review-<job>/answer.md`, and later steps get the earlier
+   reviews and answers (`earlierNote()`). `/pr-daemon steps` reruns the chain
 7. watches **the repo's own CI** on the PR (check runs and commit statuses) and,
    when it goes red, runs an agent to fix it: once per failing head commit, up
    to `checks.max_rounds` per PR
@@ -92,7 +100,9 @@ A human always merges.
   and that is the recommended way to run it. The reason is blast radius: on a
   host install an agent can read everything the owner can. In the container the
   only host things it can reach are **three mounts and the Docker socket**:
-    - **config** (`CONFIG_HOME`): `config.toml`. Writable (the page saves it),
+    - **config** (`CONFIG_HOME`): `config.toml`, plus `prompts/` (review
+      step prompt files) and `skills/`, which the entrypoint links as the
+      container user's `~/.claude/skills` (`SKILLS_HOME`). Writable (the page saves it),
       and the mount is the *directory* — a save renames a temp file over
       config.toml, which a bind-mounted file refuses.
     - **credentials** (`CREDENTIALS_HOME`): `claude-token`, `gh-token`,
@@ -316,6 +326,7 @@ A human always merges.
 | `db.ts` | Schema plus `Store` (jobs, usage, stacks, events, kv) |
 | `gh.ts` / `git.ts` / `stack.ts` | Wrappers for `gh` (as the user), the cached clone plus worktrees plus the screenshot branch plus reference clones (`refsFor`, `addReference`), and the project's up/down/check commands. `gh.summarizeChecks()` reduces check runs + commit statuses to one verdict; `stack.previewHealth()` turns the two health probes into up/degraded/down (both pure, unit-tested) |
 | `hosts.ts` | Only in a container: the block of preview names pr-daemon keeps in its **own** `/etc/hosts`, rebuilt from the stacks table like the Caddy routes, so agents, Playwright and curl can reach a preview from in there. `stackNames()` and `hostsBlock()` are pure and unit-tested |
+| `plugins.ts` | `[agent] marketplaces` / `plugins`: `pluginPlan()` (pure: what to add, install, enable; never removes) and `syncPlugins()`, run by the daemon at startup and when the list changes, with claude's own `claude plugin` commands from the user's home, `--scope user`, never `-y`. In a container that is how plugins survive a rebuild |
 | `config.ts` | `DEFAULT_TOML` (the documented template), `parseConfig()` with readable errors, atomic save |
 | `web.ts` / `ui.html` / `docs.html` | The localhost API (Host check; writes need `X-PR-Daemon: 1`), the status page, and `GET /docs`: the state machines as mermaid diagrams |
 | `docker/` | `Dockerfile` (the daemon plus the tools a target repo needs: git, gh, just, docker CLI + compose, node, deno, python, build-essential, chromium, claude), `compose.yaml` (the three mounts, the socket, the capabilities it drops) and `entrypoint.sh` (uid/gid to match the work disk, the socket's group, git's identity, `/etc/hosts`, then drop privileges) |

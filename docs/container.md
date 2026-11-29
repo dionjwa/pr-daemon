@@ -18,7 +18,7 @@ host's loopback only.
 
 | Mount | Holds | Mode | Back it up? |
 |---|---|---|---|
-| `$PR_DAEMON_CONFIG_DIR` → `/pr-daemon/config` | `config.toml` | read-write | **yes** — it is small and you wrote it by hand |
+| `$PR_DAEMON_CONFIG_DIR` → `/pr-daemon/config` | `config.toml`, `prompts/` (your review step prompts), `skills/` (skills for the agents) | read-write | **yes** — it is small and you wrote it by hand |
 | `$PR_DAEMON_CREDENTIALS_DIR` → `/pr-daemon/credentials` | `claude-token`, `gh-token`, `gh-tokens/<owner>`, `cloudflare-token`, `secrets/<org>__<repo>.env` | **read-only** | **yes** — and encrypt the backup |
 | `$PR_DAEMON_WORK` → the same path | `repos/`, `worktrees/`, `out/`, `refs/`, `assets/`, `caddy/`, `pr-daemon.db`, `pr-daemon.log` | read-write | **no** — gigabytes, and all of it rebuildable |
 | `/var/run/docker.sock` | the host's Docker | read-write | — |
@@ -28,6 +28,41 @@ In code these are `CONFIG_HOME`, `CREDENTIALS_HOME` and `WORK_HOME`
 `PR_DAEMON_CREDENTIALS_HOME` and `PR_DAEMON_WORK_HOME`. Each one falls back to
 `PR_DAEMON_HOME`, so a host install is still one directory and nothing about it
 changed.
+
+**Plugins and skills.** The agents in here don't see your `~/.claude`: the
+container has its own home, and a `claude plugin install` made in there is
+gone when the container is recreated. So list the plugins in `config.toml`
+and pr-daemon installs them with claude's own commands, at startup and when
+the list changes:
+
+```toml
+[agent]
+marketplaces = ["anthropics/claude-plugins-official"]   # owner/repo, URL or path
+plugins = ["claude-security@claude-plugins-official"]   # name@marketplace
+```
+
+It only adds. A plugin you install by hand (`just container-shell`, then
+`claude plugin install …`) is left alone, but it is lost on the next rebuild.
+It never passes `-y`, so a plugin that installs by running a command fails and
+is reported, with the commands to do it by hand. `just container-doctor`
+shows each one.
+
+For a skill you wrote yourself, put it in `skills/` on the config mount, one
+directory per skill with its `SKILL.md`:
+
+```bash
+mkdir -p "$PR_DAEMON_CONFIG_DIR/skills"
+cp -R ~/.claude/skills/my-skill "$PR_DAEMON_CONFIG_DIR/skills/"
+just container-doctor          # lists the skills the steps ask for, and which are there
+```
+
+The entrypoint links the container user's `~/.claude/skills` to that
+directory, so a skill you add there is available to the next agent, with no
+restart. Skills a target repo keeps in its own `.claude/skills/`, and the ones
+built into claude (`/code-review`, `/simplify`, `/security-review`), need
+nothing. The directory is writable from in here, like `config.toml`: an agent
+that can change one can change the other, so read a skill before you trust
+what it says.
 
 **Where to put the three.** Anywhere, with one constraint: the work disk's path
 has to be one the host shares with Docker. Two layouts that work:

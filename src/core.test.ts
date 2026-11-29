@@ -4,16 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asOwner, ghTokenFile, VIEWER, parseAmount, parseDuration, formatAmount, run, sleep, viaHost } from "./util.ts";
-import { DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, secretsFor, setTopLevel } from "./config.ts";
-import { buildDiscussion, issueForPr, refsNote, render, restart, reviewWantsRevise, workflowsNote, type Ctx } from "./pipeline.ts";
+import { DEFAULT_STEPS, DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, secretsFor, setTopLevel, stepPromptKind, stepsFor } from "./config.ts";
+import { buildDiscussion, issueForPr, missingSkills, refsNote, render, restart, reviewWantsRevise, section, skillsNote, workflowsNote, type Ctx } from "./pipeline.ts";
 import { AGENT_KINDS, openDb, PRIORITY, Store } from "./db.ts";
 import { gate, windowState } from "./budget.ts";
 import { graphqlLogin, isListed, isPullRequest, parseCommand, untrustedCommits, untrustedWriters } from "./gh.ts";
-import { MAX_RESULT, parseTranscript } from "./transcript.ts";
+import { MAX_RESULT, parseTranscript, skillsUsed } from "./transcript.ts";
 import { agentPids } from "./agent.ts";
 import * as stack from "./stack.ts";
 import { refsFor } from "./git.ts";
 import { hostsBlock, stackNames } from "./hosts.ts";
+import { findPlugin, hasMarketplace, pluginHelp, pluginPlan } from "./plugins.ts";
 
 test("human amounts", () => {
   assert.equal(parseAmount("40M"), 40_000_000);
@@ -725,4 +726,102 @@ test("with no preview domain, a containerised agent is told both addresses", () 
   assert.match(where, /^http:\/\/host\.docker\.internal:5173 — use that address yourself/);
   assert.match(where, /a PERSON opens is http:\/\/localhost:5173/);
   assert.match(where, /never host\.docker\.internal:5173/);
+});
+
+test("review steps: the default is the one review, and the shipped config spells out the same", () => {
+  assert.deepEqual(parseConfig("").review.steps, DEFAULT_STEPS);
+  assert.deepEqual(parseConfig(DEFAULT_TOML).review.steps, DEFAULT_STEPS);
+});
+
+test("review steps: parsed in order, per repo overrides, readable errors", () => {
+  const cfg = parseConfig(`
+[[review.steps]]
+name = "simplify"
+prompt = "simplify"
+mode = "edit"
+
+[[review.steps]]
+name = "security"
+prompt = "Look for security problems only."
+skills = ["security-review"]
+model = "claude-opus-5-5"
+max_turns = 50
+
+[[repos]]
+name = "o/a"
+
+[[repos]]
+name = "o/b"
+[[repos.steps]]
+name = "review"
+prompt = "review"
+revise = false
+`);
+  const [simplify, security] = cfg.review.steps;
+  assert.equal(simplify.mode, "edit");
+  assert.equal(simplify.revise, false);
+  assert.deepEqual(security, { name: "security", prompt: "Look for security problems only.", skills: ["security-review"], mode: "comment", revise: true, model: "claude-opus-5-5", maxTurns: 50 });
+  assert.equal(stepsFor(cfg, cfg.repos[0]).length, 2);
+  assert.deepEqual(stepsFor(cfg, cfg.repos[1]).map((s) => [s.name, s.revise]), [["review", false]]);
+  const bad = (t: string, re: RegExp) => assert.throws(() => parseConfig(t), re);
+  bad(`[[review.steps]]\nname = "x"\n`, /set prompt/);
+  bad(`[[review.steps]]\nname = "x y"\nprompt = "review"\n`, /short word/);
+  bad(`[[review.steps]]\nname = "x"\nprompt = "no-such-prompt"\n`, /isn't one of pr-daemon's prompts/);
+  bad(`[[review.steps]]\nname = "x"\nprompt = "review"\nmode = "fix"\n`, /mode must be one of/);
+  bad(`[[review.steps]]\nname = "x"\nprompt = "simplify"\nmode = "edit"\nrevise = true\n`, /comment steps only/);
+  bad(`[[review.steps]]\nname = "x"\nprompt = "review"\n[[review.steps]]\nname = "x"\nprompt = "review"\n`, /two steps are named "x"/);
+  bad(`[review]\nsteps = []\n`, /empty/);
+  // A prompt file that doesn't exist yet is only an error when files are checked.
+  assert.equal(parseConfig(`[[review.steps]]\nname = "x"\nprompt = "mine.md"\n`, false).review.steps[0].prompt, "mine.md");
+});
+
+test("review steps: what a prompt names", () => {
+  assert.equal(stepPromptKind("review").kind, "builtin");
+  assert.equal(stepPromptKind("security.md").kind, "file");
+  assert.equal(stepPromptKind("Look for bugs.").kind, "text");
+  for (const f of ["step-comment", "step-edit", "simplify"]) {
+    const text = readFileSync(join(import.meta.dirname, "..", "prompts", `${f}.md`), "utf8");
+    if (f !== "simplify") assert.match(text, /\{\{TASK\}\}/, `${f}.md has a place for the step's own prompt`);
+    assert.match(text, /\{\{WORKFLOWS\}\}|review\.md/, `${f}.md says how to deliver`);
+  }
+});
+
+test("review steps: sections, skills asked for and skills loaded", () => {
+  const r = "VERDICT: ok\n\n## Follow-ups\n\n### Just do\n\n- a.ts:1 typo\n\n### Needs a decision\n\n- rename the API?\n\n## Manual test suggestions\n\n- click it";
+  assert.equal(section(r, "Just do"), "- a.ts:1 typo");
+  assert.equal(section(r, "Needs a decision"), "- rename the API?");
+  assert.equal(section("### Needs a decision\n\nnothing here\n", "Needs a decision"), "");
+  assert.equal(skillsNote([]), "");
+  assert.match(skillsNote(["simplify", "code-review"]), /Skill tool[\s\S]*`simplify`, `code-review`/);
+  const log = [
+    JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Skill", input: { skill: "pstack:simplify" } }] } }),
+    JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "echo Skill" } }] } }),
+    "not json",
+  ].join("\n");
+  assert.deepEqual(skillsUsed(log), ["pstack:simplify"]);
+  assert.deepEqual(missingSkills(["simplify", "code-review"], skillsUsed(log)), ["code-review"]);
+  assert.deepEqual(missingSkills(["pstack:simplify"], ["simplify"]), []);
+});
+
+test("plugins: config, and the plan only adds what's missing", () => {
+  const a = parseConfig(`[agent]\nmarketplaces = ["anthropics/claude-plugins-official"]\nplugins = ["code-review@claude-plugins-official", "pstack"]\n`).agent;
+  assert.deepEqual(a.plugins, ["code-review@claude-plugins-official", "pstack"]);
+  assert.deepEqual(parseConfig("").agent.plugins, []);
+  assert.throws(() => parseConfig(`[agent]\nplugins = ["not a plugin"]\n`), /name@marketplace/);
+  const have = {
+    marketplaces: [{ name: "cursor-plugins", repo: "cursor/plugins" }, { name: "local", path: "/x/market/" }, { name: "web", url: "https://github.com/o/m.git" }],
+    plugins: [{ id: "pstack@cursor-plugins", enabled: true }, { id: "off@cursor-plugins", enabled: false }],
+  };
+  assert.equal(hasMarketplace(have.marketplaces, "Cursor/Plugins"), true);
+  assert.equal(hasMarketplace(have.marketplaces, "cursor-plugins"), true);
+  assert.equal(hasMarketplace(have.marketplaces, "/x/market"), true);
+  assert.equal(hasMarketplace(have.marketplaces, "o/m"), true);
+  assert.equal(hasMarketplace(have.marketplaces, "anthropics/claude-plugins-official"), false);
+  assert.equal(findPlugin(have.plugins, "pstack")?.id, "pstack@cursor-plugins");
+  assert.equal(findPlugin(have.plugins, "pstack@other"), undefined);
+  assert.deepEqual(pluginPlan({ marketplaces: ["cursor/plugins", "anthropics/claude-plugins-official"], plugins: ["pstack", "off", "code-review@claude-plugins-official"] }, have), {
+    addMarketplaces: ["anthropics/claude-plugins-official"], install: ["code-review@claude-plugins-official"], enable: ["off@cursor-plugins"],
+  });
+  assert.equal(pluginHelp([{ what: "marketplace a/b", error: "" }, { what: "plugin x@y", error: "" }], true),
+    "just container-shell\nclaude plugin marketplace add a/b\nclaude plugin install x@y");
 });

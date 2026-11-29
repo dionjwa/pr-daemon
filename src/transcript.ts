@@ -67,3 +67,22 @@ export function parseTranscript(text: string): Entry[] {
   }
   return out;
 }
+
+/**
+ * The skills an agent loaded with the Skill tool, from its stream-json log:
+ * how pr-daemon checks that a review step really used the skills it was
+ * configured with, instead of trusting the agent's word. Pure.
+ */
+export function skillsUsed(text: string): string[] {
+  const used = new Set<string>();
+  for (const line of text.split("\n")) {
+    if (!line.includes('"Skill"')) continue;
+    let m: Record<string, any>;
+    try { m = JSON.parse(line); } catch { continue; }
+    if (m.type !== "assistant") continue;
+    for (const c of m.message?.content ?? []) {
+      if (c?.type === "tool_use" && c.name === "Skill" && typeof c.input?.skill === "string") used.add(c.input.skill);
+    }
+  }
+  return [...used];
+}

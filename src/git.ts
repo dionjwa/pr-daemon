@@ -544,6 +544,11 @@ export async function abortMerge(wt: string, to: string): Promise<void> {
   await git(wt, "reset", "-q", "--hard", to);
 }
 
+/** Drop local commits: back to `to`. */
+export async function resetTo(wt: string, to: string): Promise<void> {
+  await git(wt, "reset", "-q", "--hard", to);
+}
+
 /** Keep a copy of an attempt that isn't being pushed, so a human can look at it. */
 export async function keepAttempt(wt: string, name: string): Promise<void> {
   await git(wt, "branch", "-f", name, "HEAD");

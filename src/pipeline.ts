@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startAgent, type AgentRun } from "./agent.ts";
 import { count, gate } from "./budget.ts";
-import type { Config, NoticeKind, RepoConfig } from "./config.ts";
+import { stepPromptKind, stepsFor, type Config, type NoticeKind, type RepoConfig, type ReviewStep } from "./config.ts";
 import type { Job, Store } from "./db.ts";
 import * as gh from "./gh.ts";
 import * as git from "./git.ts";
@@ -15,6 +15,7 @@ import { assessConflicts, hasConflictMarkers, parseMergeReport, reviewReasons } 
 import { syncHosts } from "./hosts.ts";
 import { publicEnv, publicUrl, serviceUrl, stackRoutes } from "./proxy.ts";
 import * as stack from "./stack.ts";
+import { skillsUsed } from "./transcript.ts";
 import { LOCAL_HOST, tail, unnotify, viaHost } from "./util.ts";
 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
@@ -63,7 +64,11 @@ const prompt = (name: string, vars: Record<string, string | number | undefined>)
   render(readFileSync(join(PROMPTS, `${name}.md`), "utf8"), vars);
 
 interface Payload {
-  feedback?: string; fromReview?: boolean; commentId?: number; deleteBranch?: boolean; closePr?: boolean; why?: string; sha?: string; failing?: string;
+  feedback?: string; fromReview?: boolean; commentId?: number;
+  /** review chain: which step this is, and the id the chain is known by (the build/adopt job, or the comment that restarted it). */
+  step?: number; chain?: number;
+  /** revise from a review step: that step's job, so the builder's answer is kept beside its review. */
+  reviewJob?: number; deleteBranch?: boolean; closePr?: boolean; why?: string; sha?: string; failing?: string;
   /** merge: what the merge started from, saved so a paused job resumes the same merge. */
   merge?: { before: string; baseSha: string; mergeBase: string; conflicts: git.Conflict[]; cautions: string[] };
 }
@@ -214,8 +219,7 @@ export function workflowsNote(repo: RepoConfig): string {
  */
 export function reviewWantsRevise(review: string): boolean {
   if (/^VERDICT:\s*changes/im.test(review)) return true;
-  const justDo = /^###\s*Just do\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(review)?.[1] ?? "";
-  return /^\s*(?:[-*+]|\d+[.)])\s+\S/m.test(justDo);
+  return !!section(review, "Just do");
 }
 
 /** The revise prompt's `{{FROM_REVIEW}}`: how to work through pr-daemon's own review. */
@@ -296,7 +300,7 @@ export function agentLog(job: Pick<Job, "id" | "kind" | "repo" | "branch">): str
  * resume no longer exists: resuming only saves context and cache, so a lost
  * transcript must never be what fails the job.
  */
-export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resume?: string; fresh?: string; issue: number; keepSession?: boolean }): Promise<string> {
+export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resume?: string; fresh?: string; issue: number; keepSession?: boolean; model?: string; maxTurns?: number }): Promise<string> {
   const { store, job } = ctx;
   const cfg = ctx.cfg();
   const g0 = gate(store, cfg, job.repo, o.issue);
@@ -313,7 +317,7 @@ export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resu
       // as pr-daemon would: without these, the stack serves local-only and its
       // public preview is refused (Vite's allowedHosts, seen on superslides.io #239).
       env: ctx.current_branch ? publicEnv(cfg, ctx.current_branch) : undefined,
-      model: cfg.agent.model || undefined, maxTurns: cfg.agent.maxTurns, stallMs: cfg.agent.stallMs,
+      model: o.model || cfg.agent.model || undefined, maxTurns: o.maxTurns || cfg.agent.maxTurns, stallMs: cfg.agent.stallMs,
       onActivity: ctx.activity,
       onUsage: (d) => {
         store.addUsage(job, o.issue, d);
@@ -485,7 +489,7 @@ export async function build(ctx: Ctx): Promise<void> {
   await gh.comment(repo.name, n, `✅ **pr-daemon** opened #${prNumber}. Preview: ${pub || shown || "_not running_"}`);
   ctx.notice = { kind: "ready", level: held.comment ? "warn" : "ok", title: `✅ PR ready: ${repo.name} #${prNumber}`,
     body: `${issue.title}${held.note}`, url: `https://github.com/${repo.name}/pull/${prNumber}` };
-  store.enqueue({ repo: repo.name, kind: "review", number: prNumber, branch, trigger_key: `review:${repo.name}#${prNumber}:job${job.id}` });
+  startChain(store, repo.name, prNumber, branch, job.id, `review:${repo.name}#${prNumber}:job${job.id}`);
 }
 
 async function publishPr(ctx: Ctx, o: { n: number; branch: string; base: string; url: string; pub: string; out: string; issueTitle: string }): Promise<number> {
@@ -644,7 +648,7 @@ Ask for changes with a comment starting \`/pr-daemon\`. Remove the \`${cfg.label
 
   // The review happens either way: a red check is a reason to read the code,
   // not to skip reading it.
-  store.enqueue({ repo: repo.name, kind: "review", number: n, branch, trigger_key: `review:${repo.name}#${n}:job${job.id}` });
+  startChain(store, repo.name, n, branch, job.id, `review:${repo.name}#${n}:job${job.id}`);
   await gh.setStatus(repo.name, n, cfg.label, "in-review");
 }
 
@@ -684,37 +688,183 @@ function previewNote(ctx: Ctx, branch: string): string {
   return stackWhere(ctx.cfg(), branch, { ok: true, url: s.url, routes: stackRoutes(s), networks: [] });
 }
 
-// ---------------------------------------------------------------- review
-// A fresh agent with no build context: it sees only the PR, the code, and the
-// branch running at its preview address.
+// ---------------------------------------------------------------- review chain
+// The agents that review a PR once it's built or adopted ([[review.steps]] in
+// config.toml), one job per step, in order. Each is a fresh agent with no
+// build context: it sees only the PR, the code, and the branch running at its
+// preview address. A comment step whose review asks for changes hands it to
+// the builder (one revise round) before the next step starts; an edit step
+// changes the code itself.
+
+/** One finished step of a chain, in kv `chain:<repo>#<pr>:<chain>`; its files are in out/review-<job>/. */
+interface StepRecord { step: number; name: string; mode: ReviewStep["mode"]; job: number }
+
+const chainKey = (repo: string, pr: number, chain: number) => `chain:${repo}#${pr}:${chain}`;
+function chainRecords(store: Store, key: string): StepRecord[] {
+  try { return JSON.parse(store.get(key) || "[]"); } catch { return []; }
+}
+function addRecord(store: Store, key: string, r: StepRecord): void {
+  store.set(key, JSON.stringify([...chainRecords(store, key).filter((x) => x.step !== r.step), r].sort((a, b) => a.step - b.step)));
+}
+
+/** Queue a PR's first review step. `chain` names the run (the build/adopt job, or the comment that asked for it). */
+export function startChain(store: Store, repo: string, pr: number, branch: string, chain: number, triggerKey: string): number | null {
+  return store.enqueue({ repo, kind: "review", number: pr, branch, trigger_key: triggerKey, payload: { step: 0, chain } });
+}
+
+/** Step `done` and its revise are finished: queue the next step, or close the chain. */
+async function nextStep(ctx: Ctx, pr: number, branch: string, chain: number, done: number): Promise<void> {
+  const { store, repo } = ctx;
+  const steps = stepsFor(ctx.cfg(), repo);
+  if (done + 1 < steps.length) {
+    store.enqueue({ repo: repo.name, kind: "review", number: pr, branch, trigger_key: `review:${repo.name}#${pr}:chain${chain}:step${done + 1}`, payload: { step: done + 1, chain } });
+    return;
+  }
+  // The end. Each comment step posted its own "Needs a decision" list; when
+  // more than one did, put them in one place, so nothing gets lost between reviews.
+  const out = git.outDir(repo.name, branch);
+  const lists = chainRecords(store, chainKey(repo.name, pr, chain)).flatMap((r) => {
+    const f = join(out, `review-${r.job}`, "review.md");
+    const items = existsSync(f) ? section(readFileSync(f, "utf8"), "Needs a decision") : "";
+    return items ? [`### ${r.name}\n\n${items}`] : [];
+  });
+  if (lists.length > 1) {
+    await gh.comment(repo.name, pr, `🙋 **pr-daemon** finished its review steps (${steps.map((s) => s.name).join(" → ")}). ` +
+      `These are left for you to decide:\n\n${lists.join("\n\n")}`);
+  }
+}
+
+/** The list in a `### <title>` section of a review (up to the next heading), or "" when it has no items. Pure. */
+export function section(review: string, title: string): string {
+  const esc = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const body = new RegExp(`^###\\s*${esc}\\s*$([\\s\\S]*?)(?=^#{1,3}\\s|(?![\\s\\S]))`, "im").exec(review)?.[1] ?? "";
+  return /^\s*(?:[-*+]|\d+[.)])\s+\S/m.test(body) ? body.trim() : "";
+}
+
+/** What a step is told first: the skills to load. Pure. */
+export function skillsNote(skills: string[]): string {
+  if (!skills.length) return "";
+  return `Before anything else, load each of these skills with the Skill tool, and follow them in this task: ${skills.map((k) => `\`${k}\``).join(", ")}. ` +
+    `If one isn't available, say so in your first line and continue without it.\n\n`;
+}
+
+/** Configured skills the agent didn't load (a plugin skill may be named with or without its "plugin:" prefix). Pure. */
+export function missingSkills(want: string[], used: string[]): string[] {
+  const bare = (k: string) => k.slice(k.indexOf(":") + 1);
+  return want.filter((w) => !used.some((u) => u === w || bare(u) === bare(w)));
+}
+
+/** What the earlier steps of this chain left, for a later step to read. Pure apart from checking which files exist. */
+export function earlierNote(records: StepRecord[], out: string): string {
+  const lines = records.flatMap((r) => {
+    const dir = join(out, `review-${r.job}`);
+    const files = [["its review", "review.md"], ["the builder's answer to it", "answer.md"], ["what it changed", "summary.md"]]
+      .filter(([, f]) => existsSync(join(dir, f))).map(([what, f]) => `${what}: ${join(dir, f)}`);
+    return files.length ? [`- ${r.name} (${r.mode}): ${files.join("; ")}`] : [];
+  });
+  if (!lines.length) return "";
+  return `Earlier review steps on this PR already ran. Read what they found and what the builder did, so you don't raise the same point again: ` +
+    `an item the builder pushed back on, or left for a human, stays settled unless you have something new.\n${lines.join("\n")}`;
+}
+
+/** A step's whole prompt: its own text inside the mode's wrapper (a built-in prompt has its own), then the skills and what came before. */
+function stepPrompt(step: ReviewStep, vars: Record<string, string | number | undefined>, earlier: string): string {
+  const k = stepPromptKind(step.prompt);
+  const own = k.kind === "text" ? step.prompt : readFileSync(k.path!, "utf8");
+  const body = k.kind === "builtin" ? render(own, vars) : prompt(`step-${step.mode}`, { ...vars, TASK: render(own, vars).trim() });
+  return `${skillsNote(step.skills)}${body.trim()}${earlier ? `\n\n${earlier}` : ""}\n`;
+}
+
 export async function review(ctx: Ctx): Promise<void> {
   const { store, job, repo } = ctx;
   const cfg = ctx.cfg();
+  const pl = payload(job);
+  const steps = stepsFor(cfg, repo);
+  const i = pl.step ?? 0, chain = pl.chain ?? job.id;
   const p = await gh.pr(repo.name, job.number);
   if (p.state !== "open") return;
+  const step = steps[i];
+  if (!step) { store.event(`review step ${i + 1} is no longer in config.toml: the review chain ends here`, job.id, "warn"); return; }
   const { branch, wt, issue: n } = await prWorktree(ctx, p);
-  const out = join(git.outDir(repo.name, branch), `review-${job.id}`);
+  const outBranch = git.outDir(repo.name, branch);
+  const out = join(outBranch, `review-${job.id}`);
   mkdirSync(out, { recursive: true });
+  const key = chainKey(repo.name, job.number, chain);
+  if (steps.length > 1 && !job.session_id) store.event(`review step ${i + 1}/${steps.length}: ${step.name} (${step.mode})`, job.id);
   // The repo's own CI, as it stands right now: usually still running this
   // soon after the push, which is itself worth telling the reviewer.
   const c = cfg.checks.watch ? await gh.checks(repo.name, p.head.sha).catch(() => null) : null;
-  const full = prompt("review", { PR_NUMBER: job.number, REPO: repo.name, OUT: out, CHECK_CMD: repo.check || "(none)",
-    CHECKS: c ? `${c.state} (${c.summary})` : "not known", PREVIEW: previewNote(ctx, branch), REFERENCES: refsNote(wt) });
-  const text = job.session_id ? "pr-daemon paused you. Continue the review from where you left off." : full;
-  await agentStep(ctx, { prompt: text, log: agentLog({ ...job, branch })!, resume: job.session_id || undefined, fresh: full, issue: n });
+  const full = stepPrompt(step, {
+    PR_NUMBER: job.number, REPO: repo.name, BRANCH: branch, OUT: out, STEP: step.name, CHECK_CMD: repo.check || "(none)",
+    CHECKS: c ? `${c.state} (${c.summary})` : "not known", PREVIEW: previewNote(ctx, branch), REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
+  }, earlierNote(chainRecords(store, key).filter((r) => r.step < i), outBranch));
+  const log = agentLog({ ...job, branch })!;
+  const text = job.session_id ? `pr-daemon paused you. Continue the ${step.mode === "edit" ? "task" : "review"} from where you left off.` : full;
+  const o = { log, fresh: full, issue: n, model: step.model, maxTurns: step.maxTurns };
+  let summary = await agentStep(ctx, { ...o, prompt: text, resume: job.session_id || undefined });
+  const missing = missingSkills(step.skills, existsSync(log) ? skillsUsed(readFileSync(log, "utf8")) : []);
+  if (missing.length) store.event(`${step.name} didn't load ${missing.join(", ")} with the Skill tool: is it in the repo's .claude/skills/ or the agent's ~/.claude/skills/?`, job.id, "warn");
+
+  if (step.mode === "edit") {
+    await git.commitLeftovers(wt);
+    let result = await stack.check(repo.check, wt);
+    if (!result.ok) {
+      store.event(`${step.name}: \`${repo.check}\` fails after its changes; one round to fix that`, job.id, "warn");
+      summary = await agentStep(ctx, { ...o, resume: store.job(job.id)!.session_id || undefined,
+        prompt: `\`${repo.check}\` FAILS after your changes:\n\`\`\`\n${tail(result.output, 80)}\n\`\`\`\nFix what your change broke (not the check), or undo that change. Commit. Finish with the updated summary.` }) || summary;
+      await git.commitLeftovers(wt);
+      result = await stack.check(repo.check, wt);
+    }
+    writeFileSync(join(out, "summary.md"), summary);
+    const commits = await git.unpushed(wt, branch);
+    let note = "";
+    if (!result.ok) {
+      const kept = `pr-daemon/${step.name}-${job.id}`;
+      await git.keepAttempt(wt, kept);
+      await git.resetTo(wt, `origin/${branch}`);
+      store.event(`${step.name}: \`${repo.check}\` still fails, so its changes were dropped (kept on the local branch ${kept})`, job.id, "warn");
+      await gh.comment(repo.name, job.number, `✂️ **pr-daemon** dropped the changes of its \`${step.name}\` step: \`${repo.check}\` failed with them. Nothing was pushed.\n\n${summary}`);
+      note = ` · ${step.name}: changes dropped, the check failed`;
+    } else if (commits) {
+      const held = await pushWork(ctx, wt, branch, p.base.ref);
+      if (held.comment) await gh.comment(repo.name, job.number, held.comment);
+      await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🧹 **pr-daemon** \`${step.name}\` pushed ${commits} commit(s)${result.skipped ? "" : `; \`${repo.check}\` passes`}.\n\n${summary}`));
+      note = ` · ${step.name}: pushed ${commits} commit(s)${held.note}`;
+    } else {
+      store.event(`${step.name} changed nothing`, job.id);
+    }
+    ctx.notice = { kind: "ready", level: result.ok ? "ok" : "warn", title: `✅ PR ready: ${repo.name} #${job.number}`, body: `${p.title}${note}`, url: p.html_url };
+    addRecord(store, key, { step: i, name: step.name, mode: step.mode, job: job.id });
+    await nextStep(ctx, job.number, branch, chain, i);
+    return;
+  }
+
   const file = join(out, "review.md");
-  if (!existsSync(file)) { store.event("reviewer wrote no review.md", job.id, "warn"); return; }
-  await gh.review(repo.name, job.number, file);
+  addRecord(store, key, { step: i, name: step.name, mode: step.mode, job: job.id });
+  if (!existsSync(file)) {
+    store.event(`${step.name} wrote no review.md`, job.id, "warn");
+    await nextStep(ctx, job.number, branch, chain, i);
+    return;
+  }
   const reviewText = readFileSync(file, "utf8");
+  // With more than one step, say which one this review is.
+  if (steps.length > 1) {
+    const posted = join(out, "review-posted.md");
+    writeFileSync(posted, `**pr-daemon · ${step.name}** (review step ${i + 1} of ${steps.length})\n\n${reviewText}`);
+    await gh.review(repo.name, job.number, posted);
+  } else await gh.review(repo.name, job.number, file);
   const verdict = /^VERDICT:\s*(\w+)/im.exec(reviewText)?.[1].toLowerCase() || "commented";
   // A workflow change is the one part of a PR to read before merging whatever the verdict: it runs with the repo's secrets.
   const workflows = await git.branchWorkflows(wt, p.base.ref).catch(() => []);
   ctx.notice = { kind: "ready", level: verdict === "changes" || workflows.length ? "warn" : "ok", title: `✅ PR ready: ${repo.name} #${job.number}`,
-    body: `${p.title} · review: ${verdict}${workflows.length ? ` · it changes ${workflows.join(", ")}: review that before merging` : ""}`, url: p.html_url };
-  if (cfg.agent.autoRevise && !payload(job).fromReview && reviewWantsRevise(reviewText)) {
-    store.event(`reviewer ${verdict === "changes" ? "asked for changes" : "listed follow-ups to just do"}: one automatic revise round`, job.id);
-    store.enqueue({ repo: repo.name, kind: "revise", number: job.number, branch, trigger_key: `revise-from-review:job${job.id}`, payload: { feedback: reviewText, fromReview: true } });
+    body: `${p.title} · ${step.name}: ${verdict}${workflows.length ? ` · it changes ${workflows.join(", ")}: review that before merging` : ""}`, url: p.html_url };
+  if (step.revise && cfg.agent.autoRevise && !pl.fromReview && reviewWantsRevise(reviewText)) {
+    store.event(`${step.name} ${verdict === "changes" ? "asked for changes" : "listed follow-ups to just do"}: one automatic revise round`, job.id);
+    store.enqueue({ repo: repo.name, kind: "revise", number: job.number, branch, trigger_key: `revise-from-review:job${job.id}`,
+      payload: { feedback: reviewText, fromReview: true, chain, step: i, reviewJob: job.id } });
+    return;
   }
+  await nextStep(ctx, job.number, branch, chain, i);
 }
 
 // ---------------------------------------------------------------- revise
@@ -766,6 +916,13 @@ export async function revise(ctx: Ctx): Promise<void> {
 
 ${summary}
 ${shots ? `\n### Updated screenshots\n\n${shots}` : ""}`));
+  // The answer to a review step: kept beside that review for the steps after it, then on to the next step.
+  const pl = payload(job);
+  if (pl.reviewJob) {
+    mkdirSync(join(out, `review-${pl.reviewJob}`), { recursive: true });
+    writeFileSync(join(out, `review-${pl.reviewJob}`, "answer.md"), summary);
+  }
+  if (pl.chain !== undefined && pl.step !== undefined) await nextStep(ctx, job.number, branch, pl.chain, pl.step);
 }
 
 // ---------------------------------------------------------------- discuss

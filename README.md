@@ -11,7 +11,10 @@ pr-daemon, one process on **your own machine**, then:
    going until your checks pass
 4. opens a pull request with a description, screenshots, and a link to the
    running app
-5. has a second agent, which sees only the PR, review it
+5. has a second agent, which sees only the PR, review it, and the first
+   agent fix what the review asks for. You can make this a chain of agents
+   (for example: simplify, then review, then a security review), each with
+   its own prompt and skills: see [Review steps](#review-steps)
 6. watches your repository's own CI on the PR and fixes it if it goes red
 7. keeps the PR mergeable: when it conflicts with `main`, merges `main` in and
    resolves the conflicts, and hands you the risky ones
@@ -70,6 +73,7 @@ and **http://localhost:7377/docs** draws the whole thing as state machines.
 | Keep merging other work into `main`. | If the PR stops merging cleanly, it merges `main` in and an agent resolves the conflicts. It pushes only once your check passes, and marks anything uncertain **needs your review**. Risky conflicts are left for you, with a comment saying why. |
 | Say in the issue "do it the way `your-org/other-repo` does". | Reads that repository — any one you can read — from a read-only clone kept outside the branch. Nothing to configure. |
 | Want changes? Comment on the PR: `/pr-daemon make the button blue` (or start it with 😈 / 👿 instead). | Makes the changes, pushes, and comments with a summary and new screenshots. |
+| Want the review again, on the code as it is now? Comment on the PR: `/pr-daemon steps`. | Runs every review step again, from the first. |
 | Have a PR already (yours or a teammate's in this repo)? Add the **`agent`** label to the **PR**. | Starts that branch's stack, comments with the preview link, runs your `check` and has an agent fix it until it passes, then reviews the PR. Everything below applies from then on. |
 | Merge (or close) the PR. | Stops the stack, removes the worktree, and deletes the branch on GitHub. |
 | Changed your mind? Remove the **`agent`** label. | Stops any agent working on it, closes its PR, stops the stack, removes the worktree, and deletes the branch. |
@@ -314,6 +318,68 @@ page instead.
 
 ---
 
+## Review steps
+
+After a PR opens (or a labelled PR is green), agents review it. By default
+there is one: a fresh agent reviews the PR, and when the review asks for
+changes or lists obvious follow-ups, the agent that built it makes them.
+
+To use more agents, list them in `config.toml`. They run in this order:
+
+```toml
+[[review.steps]]
+name = "simplify"
+prompt = "simplify"              # built in: fewer comments, less complexity
+mode = "edit"                    # it changes the code itself
+
+[[review.steps]]
+name = "review"
+prompt = "review"                # built in: the default review
+skills = ["code-review"]         # loaded with the Skill tool before it starts
+
+[[review.steps]]
+name = "security"
+prompt = "security.md"           # your own file, in prompts/ next to config.toml
+skills = ["security-review"]
+```
+
+1. Each step is a fresh agent that sees only the PR.
+2. A `comment` step (the default) writes a review. When it asks for changes,
+   or lists items under `### Just do`, the builder makes them (one round)
+   before the next step starts. `revise = false` only posts the review.
+3. An `edit` step changes the code. Your `check` runs; if it fails, the agent
+   gets one round to fix it, and then its changes are dropped, not pushed.
+4. Each later step is told what the earlier ones found and what the builder
+   did, so it doesn't raise the same point again.
+5. When more than one step left items under `### Needs a decision`, they are
+   collected in one comment at the end. You get one notification.
+
+`prompt` is a built-in prompt (`review`, `simplify`), a file in `prompts/`
+next to `config.toml`, or the text itself. Your own prompt only says what to
+look at: pr-daemon adds how to read the PR and how to write the review or
+commit the edit. A skill comes from one of:
+
+- **a Claude Code plugin**, listed in `config.toml`. pr-daemon installs it with
+  `claude plugin install`, at startup and when you change the list, so it
+  survives a container rebuild:
+  ```toml
+  [agent]
+  marketplaces = ["anthropics/claude-plugins-official"]   # only for marketplaces claude doesn't know yet
+  plugins = ["claude-security@claude-plugins-official"]
+  ```
+  then name its skills in a step: `skills = ["claude-security:threat-model"]`
+  (with or without the `plugin:` prefix);
+- the repo's own `.claude/skills/`;
+- a skill you wrote: `skills/<name>/SKILL.md` next to `config.toml` in a
+  container ([docs/container.md](docs/container.md)), your `~/.claude/skills/`
+  on a host install;
+- claude itself (`code-review`, `simplify`, `security-review`).
+
+The job's events say when a step didn't load a skill, and `doctor` lists the
+plugins and where each skill is. A
+repo can have its own chain: `[[repos.steps]]` under its `[[repos]]` block.
+To run the steps again, comment `/pr-daemon steps` on the PR.
+
 ## When a PR conflicts with `main`
 
 Other work lands on `main` while a PR waits for you. When GitHub says the PR
@@ -553,6 +619,8 @@ See the comments in `~/.pr-daemon/config.toml`. The main ones:
 | `poll` | `60s` | How often to check GitHub |
 | `agent.max_attempts` | `3` | Build → check → fix rounds before giving up |
 | `agent.auto_revise` | `true` | The builder answers the reviewer once, automatically: the blocking findings and the follow-ups with an obvious fix. Follow-ups that need a decision are left for you |
+| `agent.plugins` / `agent.marketplaces` | `[]` | Claude Code plugins every agent gets (`name@marketplace`), installed by pr-daemon. It only adds |
+| `[[review.steps]]` | one step: `review` | The agents that review a PR, in order, each with its prompt, skills and mode. See [Review steps](#review-steps) |
 | `stacks.auto_restart` | `true` | Restart preview stacks that stop answering |
 | `checks.watch` | `true` | Read each open PR's checks (your own CI) and show them |
 | `checks.fix` | `true` | Put an agent on a failing check |

@@ -11,7 +11,8 @@ import * as gh from "./gh.ts";
 import * as git from "./git.ts";
 import { syncHosts } from "./hosts.ts";
 import { catchUpBlocker } from "./merge.ts";
-import { agentLog, CancelError, discussBranch, FailError, issueForPr, PauseError, JOBS, type Ctx } from "./pipeline.ts";
+import { pluginHelp, syncPlugins } from "./plugins.ts";
+import { agentLog, CancelError, discussBranch, FailError, issueForPr, PauseError, JOBS, startChain, type Ctx } from "./pipeline.ts";
 import { Proxy, publicUrl, serviceUrl, stackRoutes, STOP_WAIT_MS } from "./proxy.ts";
 import { paths, setupDoc } from "./setup.ts";
 import * as stack from "./stack.ts";
@@ -132,6 +133,32 @@ export class Daemon {
     setInterval(() => this.tick(), 2000).unref?.();
     this.proxy.start();
     this.watchConfig();
+    this.syncPlugins();
+  }
+
+  private pluginSync: Promise<void> = Promise.resolve();
+  /**
+   * Install the plugins config.toml lists ([agent] marketplaces / plugins)
+   * that claude doesn't have yet. In the background, one run at a time: a
+   * clone can take a while, and an agent that starts meanwhile just runs
+   * without that plugin. A failure is a warning with the commands to do it by
+   * hand, not a stop.
+   */
+  private syncPlugins(): void {
+    const want = { marketplaces: this.cfg.agent.marketplaces, plugins: this.cfg.agent.plugins };
+    if (!want.marketplaces.length && !want.plugins.length) return;
+    this.pluginSync = this.pluginSync.then(async () => {
+      const r = await syncPlugins(want);
+      const { addMarketplaces, install, enable } = r.plan;
+      if (!addMarketplaces.length && !install.length && !enable.length) {
+        this.store.event(`plugins: all ${want.plugins.length} present${want.marketplaces.length ? ` (and ${want.marketplaces.length} marketplace${want.marketplaces.length === 1 ? "" : "s"})` : ""}`);
+      }
+      if (r.done.length) this.store.event(`installed for the agents: ${r.done.join(", ")}`);
+      if (r.failed.length) {
+        this.store.event(`couldn't install for the agents: ${r.failed.map((f) => `${f.what} (${f.error.split("\n").pop()})`).join("; ")}. ` +
+          `To do it by hand:\n${pluginHelp(r.failed, inContainer())}\nthen check with: claude plugin list`, null, "warn");
+      }
+    }).catch((e) => this.store.event(`plugin install failed: ${(e as Error).message}`, null, "warn"));
   }
 
   /**
@@ -227,6 +254,7 @@ export class Daemon {
       this.store.event(`prevent_sleep ${before.preventSleep} -> ${cfg.preventSleep} takes effect when pr-daemon restarts`, null, "warn");
     }
     if (before.pollMs !== cfg.pollMs) this.schedulePoll(1000);
+    if (JSON.stringify([before.agent.marketplaces, before.agent.plugins]) !== JSON.stringify([cfg.agent.marketplaces, cfg.agent.plugins])) this.syncPlugins();
     return this.cfg;
   }
 
@@ -425,7 +453,12 @@ export class Daemon {
         store.enqueue({ repo, kind, number: pr ?? n, trigger_key: key, state: "ignored", reason: `${COMMAND} from @${c.user.login}, who isn't allowed` });
         continue;
       }
-      if (pr) {
+      if (pr && feedback.toLowerCase() === "steps") {
+        // Run the review chain again from its first step, on the code as it is now.
+        const branch = (await gh.pr(repo, pr)).head.ref;
+        const id = startChain(store, repo, pr, branch, c.id, key);
+        if (id) store.event(`queued the review steps for ${repo} PR #${pr} (${COMMAND} steps by @${c.user.login})`, id);
+      } else if (pr) {
         const branch = (await gh.pr(repo, pr)).head.ref;
         const id = store.enqueue({ repo, kind: "revise", number: pr, branch, trigger_key: key, payload: { feedback, commentId: c.id } });
         if (id) store.event(`queued revise for ${repo} PR #${pr} (${COMMAND} by @${c.user.login}${onPr ? "" : ` on issue #${n}`})`, id);

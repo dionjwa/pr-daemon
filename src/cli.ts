@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_PATH, WORK_HOME, loadConfig } from "./config.ts";
+import { CONFIG_PATH, SKILLS_HOME, WORK_HOME, loadConfig, stepsFor } from "./config.ts";
 import { CLAUDE_TOKEN_ENV, CLAUDE_TOKEN_FILE, claudeAuth, claudeEnv } from "./agent.ts";
 import { Daemon, EXIT_DEADLINE_MS } from "./daemon.ts";
 import * as gh from "./gh.ts";
@@ -15,6 +15,7 @@ import { setupDoc } from "./setup.ts";
 import { stackState } from "./stack.ts";
 import { asOwner, asViewer, CONFIG_HOME, CREDENTIALS_HOME, GH_TOKENS_DIR, ghAuth, HOME, inContainer, loginName, LOCAL_HOST, run, VIEWER } from "./util.ts";
 import { serve } from "./web.ts";
+import { findPlugin, hasMarketplace, installed, pluginHelp } from "./plugins.ts";
 
 const HELP = `pr-daemon — label an issue, get a pull request.
 
@@ -220,6 +221,8 @@ async function doctor(): Promise<void> {
     }
     ok(cfg.repos.length > 0, cfg.repos.length ? `${cfg.repos.length} repo(s) configured: ${cfg.repos.map((r) => r.name).join(", ")}` : "no repositories configured yet",
       `add one block per repo to ${CONFIG_PATH} (the double brackets make it a list):\n\n      [[repos]]\n      name = "your-org/your-repo"\n`);
+    await reportPlugins(cfg, ok);
+    reportSkills(cfg, ok);
     if (!cfg.allowedUsers.length) console.log(`· allowed_users is empty, so only the gh user may direct agents. To keep it that way if the login ever changes:
     → in ${CONFIG_PATH}: allowed_users = ["${login || "your-github-login"}"]`);
     // Each repo through its owner's login, as the daemon does it: a fine-grained
@@ -295,7 +298,7 @@ async function doctor(): Promise<void> {
     if (stacks.length) console.log(`· ${stacks.length} preview stack(s), as pr-daemon last probed them:`);
     for (const s of stacks) {
       const state = stackState(s);
-      ok(state === "up" || state === "unknown" || state === "stopped", `  ${s.branch}: ${state === "unknown" ? "not probed yet" : state === "stopped" ? "stopped (Tear down; Restart brings it back)" : state}`, s.error);
+      ok(state === "up" || state === "unknown" || state === "stopped", `  ${s.branch}: ${state === "unknown" ? "not probed yet" : state === "stopped" ? "stopped (Tear down; Restart brings it back)" : state}`, errorTail(s.error));
     }
   } catch { /* no database yet: nothing has run */ }
   process.exit(bad ? 1 : 0);
@@ -321,6 +324,50 @@ async function resolves(name: string): Promise<{ ip: string; chain: string[] }> 
   return { ip: "", chain };
 }
 
+/** The plugins config.toml lists for the agents, as claude sees them now. */
+/**
+ * A stack's stored error can be a whole failed `up`'s output (12 KB of an nhost
+ * start), which printed in full reads as if doctor were starting the stack. It
+ * never runs a stack command: this is the end of what the last attempt said.
+ */
+function errorTail(error: string): string {
+  const lines = error.split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  if (lines.length <= 4) return error;
+  return `${lines.slice(-3).join("\n    ")}\n    (the last lines of the last attempt; the whole output is on the status page's row for this stack)`;
+}
+
+async function reportPlugins(cfg: ReturnType<typeof loadConfig>, ok: (good: boolean, what: string, fix?: string) => void): Promise<void> {
+  const { marketplaces, plugins } = cfg.agent;
+  if (!marketplaces.length && !plugins.length) return;
+  const have = await installed();
+  const fix = (what: string) => `${pluginHelp([{ what, error: "" }], inContainer())}
+      (pr-daemon also tries this itself at startup and when the list changes; the status page's events say why it failed)`;
+  for (const m of marketplaces) ok(hasMarketplace(have.marketplaces, m), `marketplace ${m} added for the agents`, fix(`marketplace ${m}`));
+  for (const p of plugins) {
+    const got = findPlugin(have.plugins, p);
+    ok(!!got?.enabled, `plugin ${p} ${got ? (got.enabled ? "installed" : "installed but disabled") : "installed"} for the agents`, fix(got ? `enable ${got.id}` : `plugin ${p}`));
+  }
+}
+
+/**
+ * The skills the review steps ask for, and whether this machine has them. A
+ * skill that isn't here may still be in a target repo's .claude/skills/ or
+ * built into claude, so a missing one is a note, not a failure: the job's
+ * events say for sure when an agent didn't load it.
+ */
+function reportSkills(cfg: ReturnType<typeof loadConfig>, ok: (good: boolean, what: string, fix?: string) => void): void {
+  const want = [...new Set([cfg.review.steps, ...cfg.repos.map((r) => stepsFor(cfg, r))].flat().flatMap((s) => s.skills))];
+  const home = inContainer() ? SKILLS_HOME : join(HOME, ".claude", "skills");
+  if (inContainer()) ok(existsSync(home), `skills directory on the config mount (${home}, linked as ~/.claude/skills)`, `restart the container: its entrypoint creates and links it (just container-restart)`);
+  if (!want.length) return;
+  const bare = (k: string) => k.slice(k.indexOf(":") + 1);
+  const here = want.filter((k) => existsSync(join(home, bare(k), "SKILL.md")));
+  const other = want.filter((k) => !here.includes(k));
+  if (here.length) ok(true, `review step skills in ${home}: ${here.join(", ")}`);
+  if (other.length) console.log(`· review step skills not in ${home}: ${other.join(", ")}. Fine if the target repo has them in .claude/skills/, or claude has them built in (/code-review, /simplify, /security-review). Otherwise:
+    → copy each one to ${home}/<name>/SKILL.md`);
+}
+
 /**
  * The container's own setup, which has failure modes a host install can't have.
  * The one that matters most is the work disk's path: a preview stack's
@@ -335,6 +382,7 @@ async function containerChecks(ok: (good: boolean, what: string, fix?: string) =
   console.log(`    config      ${CONFIG_HOME}`);
   console.log(`    credentials ${CREDENTIALS_HOME}`);
   console.log(`    work        ${WORK_HOME}`);
+  console.log(`    skills      ${SKILLS_HOME} (as ~/.claude/skills)`);
   for (const [what, dir] of [["config", CONFIG_HOME], ["work", WORK_HOME]] as const) {
     const probe = join(dir, `.pr-daemon-write-test-${process.pid}`);
     let wrote = false;

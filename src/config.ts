@@ -3,6 +3,7 @@
 // and validated first, and a bad file is never written.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
 import { CONFIG_HOME, CREDENTIALS_HOME, HOME, WORK_HOME, parseAmount, parseDuration } from "./util.ts";
 
@@ -51,6 +52,84 @@ export interface RepoConfig {
   workflows: boolean;
   /** github-actions[bot] may direct pr-daemon here, as an allowed user does. Private repos only. */
   actions: boolean;
+  /** This repo's own review chain (`[[repos.steps]]`), instead of `[[review.steps]]`. */
+  steps?: ReviewStep[];
+}
+
+/**
+ * One agent in the review chain that runs after a build or an adoption
+ * (`[[review.steps]]`). Each is a fresh Claude session that sees only the PR.
+ * A `comment` step writes a review; when it asks for changes (or lists
+ * `### Just do` items) and `revise` is on, the builder implements it before
+ * the next step runs. An `edit` step changes the code itself.
+ */
+export interface ReviewStep {
+  name: string;
+  /** A built-in prompt's name ("review"), a file under <config>/prompts/ ("simplify.md"), or the prompt's text. */
+  prompt: string;
+  /** Skills the agent loads with the Skill tool before it starts. */
+  skills: string[];
+  mode: "comment" | "edit";
+  /** comment steps: the builder implements the review (with agent.auto_revise). */
+  revise: boolean;
+  model: string;          // "" = agent.model
+  maxTurns: number;       // 0 = agent.max_turns
+}
+
+/**
+ * Skills for the agents in a container: <config>/skills/<name>/SKILL.md. The
+ * entrypoint links the container user's ~/.claude/skills here, so they sit
+ * beside config.toml (backed up, edited from the host) and the agents find
+ * them where Claude looks. A host install doesn't use it: its agents already
+ * have the owner's own ~/.claude/skills.
+ */
+export const SKILLS_HOME = join(CONFIG_HOME, "skills");
+
+/** Where a step's own prompt files live: next to config.toml. */
+export const PROMPTS_HOME = join(dirname(CONFIG_PATH), "prompts");
+/** pr-daemon's own prompts. */
+export const BUILTIN_PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
+
+/** The chain you get with no [[review.steps]]: the one review pr-daemon always ran. */
+export const DEFAULT_STEPS: ReviewStep[] = [{ name: "review", prompt: "review", skills: [], mode: "comment", revise: true, model: "", maxTurns: 0 }];
+
+/**
+ * What a step's `prompt` names: a built-in prompt (a bare name), a file in
+ * PROMPTS_HOME (a name ending .md), or inline text (anything else). Pure.
+ */
+export function stepPromptKind(prompt: string): { kind: "builtin" | "file" | "text"; path?: string } {
+  if (/^[\w-]+$/.test(prompt)) return { kind: "builtin", path: join(BUILTIN_PROMPTS, `${prompt}.md`) };
+  if (/^[\w.-]+\.md$/.test(prompt)) return { kind: "file", path: join(PROMPTS_HOME, prompt) };
+  return { kind: "text" };
+}
+
+function parseSteps(v: unknown, at: string, checkFiles: boolean): ReviewStep[] {
+  if (!Array.isArray(v)) throw new Error(`${at} needs DOUBLE brackets, one block per step: [[${at}]]`);
+  if (!v.length) throw new Error(`${at} is empty: leave it out for the default review, or add a step`);
+  const steps = v.map((r: Raw, i) => {
+    const where = `[[${at}]] #${i + 1}`;
+    if (typeof r !== "object" || r === null || Array.isArray(r)) throw new Error(`${where} must be a block of settings`);
+    const name = str(r.name, "");
+    if (!/^[\w-]+$/.test(name)) throw new Error(`${where}: name must be a short word (letters, digits, - or _), e.g. name = "security"`);
+    const prompt = str(r.prompt, "").trim();
+    if (!prompt) throw new Error(`${where} (${name}): set prompt = a built-in prompt ("review"), a file in ${PROMPTS_HOME} ("${name}.md"), or the prompt's text`);
+    const k = stepPromptKind(prompt);
+    if (checkFiles && k.path && !existsSync(k.path)) {
+      throw new Error(`${where} (${name}): prompt "${prompt}" ${k.kind === "builtin" ? "isn't one of pr-daemon's prompts" : "doesn't exist"}: no file ${k.path}`);
+    }
+    const mode = oneOf(r.mode, ["comment", "edit"], "comment", `${where}: mode`);
+    return {
+      name, prompt, mode,
+      skills: strList(r.skills, `${where}: skills`),
+      revise: bool(r.revise, mode === "comment", `${where}: revise`),
+      model: str(r.model, ""),
+      maxTurns: num(r.max_turns, 0, `${where}: max_turns`),
+    };
+  });
+  const dup = steps.map((s) => s.name).find((n, i, all) => all.indexOf(n) !== i);
+  if (dup) throw new Error(`${at}: two steps are named "${dup}": names must differ`);
+  for (const s of steps) if (s.mode === "edit" && s.revise) throw new Error(`[[${at}]] ${s.name}: revise applies to comment steps only (an edit step changes the code itself)`);
+  return steps;
 }
 
 export interface PreviewConfig {
@@ -88,6 +167,10 @@ export interface Config {
     maxAttempts: number;
     autoRevise: boolean;
     stallMs: number;
+    /** Claude Code marketplaces to add (owner/repo, URL or path), so `plugins` can be found. */
+    marketplaces: string[];
+    /** Claude Code plugins every agent gets (`name@marketplace`), installed by pr-daemon. */
+    plugins: string[];
   };
   stacks: {
     healthEveryMs: number;
@@ -110,6 +193,8 @@ export interface Config {
     maxFiles: number;
     humanPaths: string[];
   };
+  /** The agents that review a PR after it is built or adopted, in order. */
+  review: { steps: ReviewStep[] };
   preview: PreviewConfig;
   repos: RepoConfig[];
 }
@@ -202,6 +287,13 @@ max_turns = 200          # per agent run
 max_attempts = 3         # build → check → fix rounds before giving up
 auto_revise = true       # let the builder answer the reviewer once, automatically (blockers + obvious follow-ups)
 stall = "30m"            # no agent output for this long = stalled (kill, retry once)
+# Claude Code plugins every agent gets (their skills, agents and commands).
+# pr-daemon installs what's missing with claude's own commands, at startup and
+# when you change these lines: in a container that's how they survive a rebuild.
+# It only adds; a plugin taken off the list stays installed.
+# marketplaces = ["anthropics/claude-plugins-official"]   # owner/repo, URL or path
+# plugins = ["claude-security@claude-plugins-official"]  # name@marketplace; then a step can use
+#                                                         # skills = ["claude-security:threat-model"]
 
 [stacks]
 health_every = "5m"      # check each preview URL
@@ -237,6 +329,41 @@ max_rounds = 2           # agent conflict-resolution rounds per PR, then it stop
 max_files = 15           # more conflicted files than this is too big to hand to an agent: you're asked instead
 human_paths = []         # conflicts in these paths always go to you, e.g. ["db/migrations/**", "*.lock"]
                          # (globs: * within a folder, ** across folders, a trailing / means everything under it)
+
+[review]
+# The agents that review a PR once it is built (or adopted), in order. Each
+# [[review.steps]] block is one agent: a fresh Claude session that sees only
+# the PR. Leave them all out to get the one review below.
+#
+#   mode = "comment"   it writes a review. When the review asks for changes, or
+#                      lists "### Just do" items, the builder implements it
+#                      (one round, with agent.auto_revise) before the next step
+#   mode = "edit"      it changes the code itself; check runs, then pr-daemon pushes
+#
+# prompt is a built-in prompt ("review", "simplify"), a file next to this one
+# in prompts/ ("security.md"), or the prompt's text. A file or text prompt says
+# WHAT to look at: pr-daemon adds how to write the review or commit the edit.
+# skills are loaded with the Skill tool before the agent starts; they must be
+# in the repo's .claude/skills/ or the agent's ~/.claude/skills/. A repo can
+# have its own chain: [[repos.steps]] under its [[repos]] block.
+#
+# [[review.steps]]
+# name = "simplify"
+# prompt = "simplify"          # fewer comments, less complexity, same behaviour
+# mode = "edit"
+#
+# [[review.steps]]
+# name = "security"
+# prompt = "Look only for security problems: input that reaches a shell, SQL or HTML, secrets, auth checks."
+# skills = ["security-review"]
+# # model = "claude-opus-5-5"   # unset = agent.model
+# # max_turns = 80              # unset = agent.max_turns
+# # revise = false              # post the review only: the builder doesn't act on it
+
+[[review.steps]]
+name = "review"
+prompt = "review"
+mode = "comment"
 
 [preview]
 # Public preview URLs: https://<branch>.<domain>, e.g. https://42-dark-mode.preview.example.com
@@ -361,13 +488,20 @@ const REPOS_EXAMPLE = `  [[repos]]
   [[repos]]
   name = "your-org/website"`;
 
-/** Parse + validate TOML text. Throws a readable error on any problem. */
-export function parseConfig(text: string): Config {
+/** The review chain a repo runs: its own, or the global one. */
+export const stepsFor = (cfg: Config, repo: RepoConfig): ReviewStep[] => repo.steps ?? cfg.review.steps;
+
+/**
+ * Parse + validate TOML text. Throws a readable error on any problem.
+ * `checkFiles` also checks that every step's prompt file exists (off in tests
+ * that only parse text).
+ */
+export function parseConfig(text: string, checkFiles = true): Config {
   let raw: Raw;
   try { raw = parse(text) as Raw; }
   catch (e) { throw new Error(`TOML syntax: ${(e as Error).message}`); }
   const b = (raw.budget ?? {}) as Raw, a = (raw.agent ?? {}) as Raw, st = (raw.stacks ?? {}) as Raw, pv = (raw.preview ?? {}) as Raw;
-  const ck = (raw.checks ?? {}) as Raw, mg = (raw.merge ?? {}) as Raw;
+  const ck = (raw.checks ?? {}) as Raw, mg = (raw.merge ?? {}) as Raw, rv = (raw.review ?? {}) as Raw;
   const repos = (raw.repos ?? []) as Raw[];
   if (!Array.isArray(repos)) throw new Error(`repos needs DOUBLE brackets, one block per repository:\n\n${REPOS_EXAMPLE}`);
   const users = raw.allowed_users ?? [];
@@ -403,6 +537,13 @@ export function parseConfig(text: string): Config {
       maxAttempts: Math.max(1, num(a.max_attempts, 3, "agent.max_attempts")),
       autoRevise: bool(a.auto_revise, true, "agent.auto_revise"),
       stallMs: dur(a.stall, "30m", "agent.stall"),
+      marketplaces: strList(a.marketplaces, "agent.marketplaces"),
+      plugins: (() => {
+        const ps = strList(a.plugins, "agent.plugins");
+        const bad = ps.find((x) => !/^[\w.-]+(@[\w.-]+)?$/.test(x));
+        if (bad) throw new Error(`agent.plugins: "${bad}" isn't a plugin name: write "name@marketplace", e.g. "code-review@claude-plugins-official"`);
+        return ps;
+      })(),
     },
     stacks: {
       healthEveryMs: dur(st.health_every, "5m", "stacks.health_every"),
@@ -423,6 +564,7 @@ export function parseConfig(text: string): Config {
       maxFiles: Math.max(1, num(mg.max_files, 15, "merge.max_files")),
       humanPaths: strList(mg.human_paths, "merge.human_paths"),
     },
+    review: { steps: rv.steps === undefined ? DEFAULT_STEPS : parseSteps(rv.steps, "review.steps", checkFiles) },
     preview: {
       domain: str(pv.domain, "").trim().replace(/^\*?\./, "").toLowerCase(),
       proxy: oneOf(pv.proxy, ["auto", "binary", "docker", "off"], "auto", "preview.proxy"),
@@ -452,6 +594,7 @@ export function parseConfig(text: string): Config {
         proxyHost: oneOf(r.proxy_host, ["public", "upstream"], "public", `${at}: proxy_host`),
         workflows: bool(r.workflows, false, `${at}: workflows`),
         actions: bool(r.actions, false, `${at}: actions`),
+        ...(r.steps === undefined ? {} : { steps: parseSteps(r.steps, "repos.steps", checkFiles) }),
       };
     }),
   };
