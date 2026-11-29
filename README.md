@@ -45,7 +45,7 @@ label and it stops and cleans up the same way. Everything runs within a **token 
 ```
 
 Status and settings are on a local web page: **http://localhost:7377** —
-and **http://localhost:7377/docs** draws the whole thing as state machines.
+and **http://localhost:7377/docs** draws the whole thing as state machines (see [How it works](#how-it-works)).
 
 > **pr-daemon acts as you.** It uses your own `gh` login, so every branch,
 > push, PR and comment it makes is made **as your GitHub user**, and the agent
@@ -320,65 +320,116 @@ page instead.
 
 ## Review steps
 
-After a PR opens (or a labelled PR is green), agents review it. By default
-there is one: a fresh agent reviews the PR, and when the review asks for
-changes or lists obvious follow-ups, the agent that built it makes them.
+Once a PR is open (or a labelled PR is green), pr-daemon runs **review
+steps**: a list of agents, in the order you set in `config.toml`. Each step is
+a fresh agent that sees only the PR. There are two kinds:
 
-To use more agents, list them in `config.toml`. They run in this order:
+| `mode` | What the step does | What happens next |
+|---|---|---|
+| `comment` (default) | Reads the PR and posts a review. | If the review asks for changes, or lists items under `### Just do`, the **builder** (the agent that wrote the PR) makes them and pushes. One round. Then the next step starts. |
+| `edit` | Changes the code itself, and commits. | Your `check` runs. If it passes, pr-daemon pushes. If it fails, the agent gets one round to fix it; if it still fails, its changes are dropped (kept on a local branch) and the next step starts. |
+
+With no `[[review.steps]]` in `config.toml`, there is one step: the review.
+That is what pr-daemon always did.
+
+### A worked example
+
+Three agents: one removes needless comments and complexity, one reviews, one
+looks for security problems. In `config.toml`:
 
 ```toml
+[agent]
+# The plugins whose skills the steps use. pr-daemon installs them for you.
+marketplaces = ["cursor/plugins"]                       # claude-plugins-official is known already
+plugins = ["pstack@cursor-plugins", "claude-security@claude-plugins-official"]
+
 [[review.steps]]
 name = "simplify"
-prompt = "simplify"              # built in: fewer comments, less complexity
-mode = "edit"                    # it changes the code itself
+prompt = "simplify"                 # built in: fewer comments, less complexity, same behaviour
+mode = "edit"                       # this agent changes the code
+skills = ["pstack:no-comments"]     # from the pstack plugin
 
 [[review.steps]]
 name = "review"
-prompt = "review"                # built in: the default review
-skills = ["code-review"]         # loaded with the Skill tool before it starts
+prompt = "review"                   # built in: the normal review
+mode = "comment"                    # the builder implements what it asks for
 
 [[review.steps]]
 name = "security"
-prompt = "security.md"           # your own file, in prompts/ next to config.toml
-skills = ["security-review"]
+prompt = "security.md"              # your own file: prompts/security.md next to config.toml
+mode = "comment"
+skills = ["claude-security:threat-model"]
 ```
 
-1. Each step is a fresh agent that sees only the PR.
-2. A `comment` step (the default) writes a review. When it asks for changes,
-   or lists items under `### Just do`, the builder makes them (one round)
-   before the next step starts. `revise = false` only posts the review.
-3. An `edit` step changes the code. Your `check` runs; if it fails, the agent
-   gets one round to fix it, and then its changes are dropped, not pushed.
-4. Each later step is told what the earlier ones found and what the builder
-   did, so it doesn't raise the same point again.
-5. When more than one step left items under `### Needs a decision`, they are
-   collected in one comment at the end. You get one notification.
+What happens on PR #42:
 
-`prompt` is a built-in prompt (`review`, `simplify`), a file in `prompts/`
-next to `config.toml`, or the text itself. Your own prompt only says what to
-look at: pr-daemon adds how to read the PR and how to write the review or
-commit the edit. A skill comes from one of:
+```mermaid
+flowchart TD
+  open([PR #42 is open, preview running, check green]) --> s1
+  s1["1 · simplify (edit)<br/>agent commits its changes"] --> c1{your check passes?}
+  c1 -- yes --> p1[pushed]
+  c1 -- no --> f1["one fix round"] --> c1b{passes now?}
+  c1b -- yes --> p1
+  c1b -- no --> d1[dropped, not pushed]
+  p1 --> s2
+  d1 --> s2
+  s2["2 · review (comment)<br/>posts a review"] --> w2{asks for changes,<br/>or lists ### Just do?}
+  w2 -- yes --> r2["the builder makes them, pushes,<br/>and answers each item"] --> s3
+  w2 -- no --> s3
+  s3["3 · security (comment)<br/>told what steps 1–2 found and fixed"] --> w3{asks for changes?}
+  w3 -- yes --> r3["the builder makes them, pushes"] --> done
+  w3 -- no --> done
+  done(["one comment lists every ### Needs a decision item<br/>one notification: your move"])
+```
 
-- **a Claude Code plugin**, listed in `config.toml`. pr-daemon installs it with
-  `claude plugin install`, at startup and when you change the list, so it
-  survives a container rebuild:
-  ```toml
-  [agent]
-  marketplaces = ["anthropics/claude-plugins-official"]   # only for marketplaces claude doesn't know yet
-  plugins = ["claude-security@claude-plugins-official"]
-  ```
-  then name its skills in a step: `skills = ["claude-security:threat-model"]`
-  (with or without the `plugin:` prefix);
-- the repo's own `.claude/skills/`;
-- a skill you wrote: `skills/<name>/SKILL.md` next to `config.toml` in a
-  container ([docs/container.md](docs/container.md)), your `~/.claude/skills/`
-  on a host install;
-- claude itself (`code-review`, `simplify`, `security-review`).
+1. **simplify** edits the code. pr-daemon checks that the agent loaded
+   `pstack:no-comments`, runs your check, and pushes (or drops the changes).
+2. **review** posts a review on the PR. It sorts follow-ups into
+   `### Just do` (one obvious fix) and `### Needs a decision` (for you). The
+   builder does the first list and leaves the second.
+3. **security** gets the earlier reviews and the builder's answers, so it
+   doesn't raise the same points again.
+4. At the end, the `### Needs a decision` items of all steps are in **one**
+   comment, and you get **one** notification.
 
-The job's events say when a step didn't load a skill, and `doctor` lists the
-plugins and where each skill is. A
-repo can have its own chain: `[[repos.steps]]` under its `[[repos]]` block.
-To run the steps again, comment `/pr-daemon steps` on the PR.
+### The settings of a step
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `name` | required | One word. Shown on the PR and the status page. |
+| `prompt` | required | `"review"` or `"simplify"` (built in), a file in `prompts/` next to `config.toml` (`"security.md"`), or the prompt's text. Your own prompt only says **what to look at**: pr-daemon adds how to read the PR and how to write the review or commit. |
+| `mode` | `"comment"` | `"comment"` or `"edit"` (see the table above). |
+| `skills` | `[]` | Skills the agent must load with the Skill tool before it starts. |
+| `revise` | `true` | `comment` only. `false` posts the review and the builder does nothing. |
+| `model` | `agent.model` | The Claude model for this step. |
+| `max_turns` | `agent.max_turns` | The turn limit for this step. |
+
+A repo can have its own list: `[[repos.steps]]` under its `[[repos]]` block.
+To run the steps again on a PR, comment `/pr-daemon steps`.
+
+### Where skills come from
+
+- **A Claude Code plugin** in `[agent] plugins` (as in the example). pr-daemon
+  runs `claude plugin install` at startup and when you change the list, so
+  the plugin survives a container rebuild. Name its skills with or without the
+  `plugin:` prefix. Check what a plugin contains first: some have only agents
+  or commands, and no skills.
+- The repo's own `.claude/skills/`.
+- A skill you wrote: `skills/<name>/SKILL.md` next to `config.toml` in a
+  container ([docs/container.md](docs/container.md)), or `~/.claude/skills/`
+  on a host install.
+- Claude's own skills (`code-review`, `simplify`, `security-review`).
+
+### How to know it worked
+
+- **Plugins:** at startup the status page's events say `plugins: all N
+  present`, `installed for the agents: …`, or a warning with the commands to
+  install by hand. `just doctor` (or `just container-doctor`) shows each one.
+- **Skills:** after each step, pr-daemon reads the agent's log. When a step
+  didn't load a skill it was given, the job gets a warning event. The job's
+  transcript on the status page shows each `Skill` call.
+- **Steps:** with more than one step, each review on the PR starts with
+  **pr-daemon · \<name\>** (review step i of n).
 
 ## When a PR conflicts with `main`
 
@@ -417,12 +468,44 @@ You can also reply `/pr-daemon <how to resolve it>` to have the agent try
 again with your guidance. The status page's **Merge** column shows each PR's
 state at a glance.
 
-## How it works, as state machines
+## How it works
 
-**http://localhost:7377/docs** draws the lifecycle: what the `agent` label
-starts on an issue and on a PR (and what each one gets), what watches the PR
-while it waits for you, what one job does, and what one preview stack does.
-It's the quickest way to see where something is stuck.
+Everything pr-daemon does is a **job** in a queue: `build`, `adopt`,
+`review`, `revise`, `ci`, `merge`, `teardown` and a few more. It polls GitHub
+every `poll` (60s). Each event it acts on (a label, a comment, a failing commit, a
+base that moved) makes one job, and each event makes a job **once**, so
+nothing can loop. Jobs on the same branch run one at a time.
+
+```mermaid
+flowchart LR
+  label([you add the agent label]) --> build
+  subgraph made by pr-daemon
+    build["build (issue) / adopt (PR)<br/>worktree, start stack,<br/>agent works until check passes"] --> steps
+    steps["review steps<br/>one job per step,<br/>plus a revise when a review asks"] --> wait
+    wait(("waiting<br/>for you"))
+    wait -- "/pr-daemon feedback" --> revise[revise] --> wait
+    wait -- "/pr-daemon steps" --> steps
+    wait -- your CI is red --> ci["ci: agent fixes it<br/>(max_rounds)"] --> wait
+    wait -- conflicts / behind base --> merge["merge: base merged in,<br/>agent resolves conflicts"] --> wait
+  end
+  wait -- you merge or close --> teardown["teardown: stop stack,<br/>delete worktree and branch"]
+```
+
+- **One notification per chain of work.** Each job says what it would tell
+  you if it were the last. pr-daemon sends it only when no more work is
+  queued on the branch, so build → review steps → revise is one
+  notification.
+- **Agents.** Each job that needs an agent runs headless Claude Code in the
+  branch's worktree. `revise` and `ci` continue the builder's session (its
+  context, and a warm cache). A review step is always a fresh session that
+  sees only the PR.
+- **Your checks.** Your `check` command is the gate before anything is
+  pushed. Your CI is the check after.
+
+**http://localhost:7377/docs** draws the full detail as state machines: the
+thing you labelled, the PR while it waits for you (with the review steps),
+one job, and one preview stack. It's the quickest way to see where something
+is stuck.
 
 ## The status page
 

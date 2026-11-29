@@ -333,32 +333,56 @@ human_paths = []         # conflicts in these paths always go to you, e.g. ["db/
 [review]
 # The agents that review a PR once it is built (or adopted), in order. Each
 # [[review.steps]] block is one agent: a fresh Claude session that sees only
-# the PR. Leave them all out to get the one review below.
+# the PR. With no blocks, there is one step: the review below.
 #
-#   mode = "comment"   it writes a review. When the review asks for changes, or
-#                      lists "### Just do" items, the builder implements it
-#                      (one round, with agent.auto_revise) before the next step
-#   mode = "edit"      it changes the code itself; check runs, then pr-daemon pushes
+#   mode = "comment"   it posts a review. When the review asks for changes, or
+#                      lists "### Just do" items, the builder makes them and
+#                      pushes (one round, needs agent.auto_revise), then the
+#                      next step starts
+#   mode = "edit"      it changes the code and commits. check runs: pass =
+#                      pushed; fail = one fix round, then dropped (not pushed)
 #
-# prompt is a built-in prompt ("review", "simplify"), a file next to this one
-# in prompts/ ("security.md"), or the prompt's text. A file or text prompt says
-# WHAT to look at: pr-daemon adds how to write the review or commit the edit.
-# skills are loaded with the Skill tool before the agent starts; they must be
-# in the repo's .claude/skills/ or the agent's ~/.claude/skills/. A repo can
-# have its own chain: [[repos.steps]] under its [[repos]] block.
+#   name       one word, shown on the PR
+#   prompt     "review" or "simplify" (built in), a file in prompts/ next to
+#              this one ("security.md"), or the prompt's text. Your own
+#              prompt says only WHAT to look at; pr-daemon adds the rest
+#   skills     loaded with the Skill tool before it starts. From a plugin in
+#              [agent] plugins, the repo's .claude/skills/, skills/ next to
+#              this file (container) or ~/.claude/skills/, or claude's own
+#   revise     comment only; false = post the review, the builder does nothing
+#   model      unset = agent.model
+#   max_turns  unset = agent.max_turns
 #
-# [[review.steps]]
-# name = "simplify"
-# prompt = "simplify"          # fewer comments, less complexity, same behaviour
-# mode = "edit"
+# Later steps are told what earlier ones found and what the builder did. At
+# the end, every step's "### Needs a decision" items are in one comment, and
+# you get one notification. /pr-daemon steps on a PR runs them again. A repo
+# can have its own list: [[repos.steps]] under its [[repos]] block.
 #
-# [[review.steps]]
-# name = "security"
-# prompt = "Look only for security problems: input that reaches a shell, SQL or HTML, secrets, auth checks."
-# skills = ["security-review"]
-# # model = "claude-opus-5-5"   # unset = agent.model
-# # max_turns = 80              # unset = agent.max_turns
-# # revise = false              # post the review only: the builder doesn't act on it
+# EXAMPLE: simplify, then review, then a security review. To use it, add the
+# two [agent] lines (pr-daemon installs the plugins), and replace the one
+# [[review.steps]] block below with these three:
+#
+#   [agent]
+#   marketplaces = ["cursor/plugins"]
+#   plugins = ["pstack@cursor-plugins", "claude-security@claude-plugins-official"]
+#
+#   [[review.steps]]
+#   name = "simplify"
+#   prompt = "simplify"                 # built in: fewer comments, less complexity
+#   mode = "edit"
+#   skills = ["pstack:no-comments"]
+#
+#   [[review.steps]]
+#   name = "review"
+#   prompt = "review"                   # built in: the normal review
+#   mode = "comment"
+#
+#   [[review.steps]]
+#   name = "security"
+#   prompt = "Look only for security problems: input that reaches a shell, SQL or HTML, secrets, auth checks."
+#   mode = "comment"
+#   skills = ["claude-security:threat-model"]
+#   # model = "claude-opus-5-5"
 
 [[review.steps]]
 name = "review"

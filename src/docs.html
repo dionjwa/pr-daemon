@@ -217,7 +217,42 @@ stateDiagram-v2
 </section>
 
 <section>
-  <h2>3 · One job</h2>
+  <h2>3 · Review steps</h2>
+  <div class="pad">
+    <p>The <code>[[review.steps]]</code> in config.toml, in order (with none, there is one: <code>review</code>). Each step
+      is one <code>review</code> job: a <b>fresh</b> agent that sees only the PR, with its own prompt, skills, model and
+      mode. When a job ends, it queues the next step, so the chain survives a restart and shows on the status page one
+      job at a time.</p>
+    <figure>
+<pre class="mermaid">
+flowchart TD
+  start([PR open, preview up, check green]) --> step
+  step["step i: fresh agent<br/>prompt + skills"] --> skills["pr-daemon reads its log:<br/>a skill it didn't load = warning event"]
+  skills --> mode{mode}
+  mode -- comment --> posted["review posted on the PR<br/>VERDICT, ### Just do, ### Needs a decision"]
+  posted --> wants{"changes asked, or<br/>### Just do items?<br/>(and revise, auto_revise)"}
+  wants -- yes --> revise["revise job: the builder's session<br/>does Just do, leaves Needs a decision,<br/>pushes, answers each item"]
+  wants -- no --> next
+  revise --> next
+  mode -- edit --> commit["agent commits (no push)"] --> check{check passes?}
+  check -- yes --> push[pushed]
+  check -- no --> fix["one fix round"] --> check2{passes?}
+  check2 -- yes --> push
+  check2 -- no --> drop["dropped: kept on local branch<br/>pr-daemon/STEP-JOB"]
+  push --> next
+  drop --> next
+  next{more steps?} -- "yes: i+1 gets the earlier<br/>reviews and answers" --> step
+  next -- no --> gather(["every step's Needs a decision<br/>in one comment, one notification"])
+</pre>
+      <figcaption><code>/pr-daemon steps</code> on the PR runs the chain again from step 1. A repo can have its own chain
+        (<code>[[repos.steps]]</code>). A step's skills come from a plugin in <code>[agent] plugins</code>, the repo's
+        <code>.claude/skills/</code>, the config mount's <code>skills/</code>, or claude itself.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section>
+  <h2>4 · One job</h2>
   <div class="pad">
     <p>Every arrow in the two diagrams above is a row in the job queue: <code>build</code>, <code>adopt</code>,
       <code>review</code>, <code>revise</code>, <code>discuss</code> (a <code>/pr-daemon</code> comment on an issue with no PR:
@@ -266,7 +301,7 @@ stateDiagram-v2
 </section>
 
 <section>
-  <h2>4 · One preview stack</h2>
+  <h2>5 · One preview stack</h2>
   <div class="pad">
     <p>Two probes, because they answer different questions: the stack's own address says whether the app is
       running, and the public preview URL says whether a person can use it. Only the first is something a restart
