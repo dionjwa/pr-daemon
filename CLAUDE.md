@@ -224,13 +224,31 @@ A human always merges.
   every workflow change by hand; don't turn the default back on without asking.
 - **Trigger label is `agent`,** on an issue (build it) or on a PR (adopt it).
   Status labels are `agent:working`, `agent:in-review`, `agent:paused` and
-  `agent:failed`, on whichever was labelled.
+  `agent:failed`, on whichever was labelled. The README's "The labels" table
+  says which a person may change (only `agent` and the two mode labels).
+- **Stack or CI only, decided once and kept as a label** (`agent:stack` /
+  `agent:ci-only`). The owner asked for this to stop paying for a whole
+  stack when CI is enough. `decideMode()` runs in build/adopt before `up`:
+  a mode label already there wins, then `stack_mode` / `stacks.mode`
+  ("stack" | "ci-only"), and with "auto" (default) a short triage agent
+  (`prompts/triage.md`, `keepSession: false` so the builder's session is
+  untouched, leans to the stack, a failure gives the stack). A repo with no
+  `.github/workflows/` and no `ci_check` always gets the stack. The answer is
+  a label on the issue, copied to the PR when it opens; the row's
+  `stacks.mode` ("stack" | "ci") is what jobs read (`isCiOnly()`,
+  `checkFor()`: `ci_check` replaces `check`, "" = none). A CI-only row has
+  `url = ""`, so no route, no probes; CI/merge/catch-up/review still run on
+  it. **The person swaps the label on the PR**; `Daemon.pollMode()` sees it
+  and queues a `teardown {toCi}` (down, row stays live in ci mode) or a
+  `restart {toStack}` (bringUp). An agent never changes the mode: it says
+  so in its summary. A PR with no mode label (from before) keeps its row's mode.
 - **An adopted PR gets the same treatment as a built one**, minus writing the
   feature. Same `up`, same `publicEnv`, same stack row, so the same
   `https://<branch>.<domain>` route, health probes and auto-restart; and the
   same `check` + fix rounds, so a human never reviews a red PR. The owner
   always wants to try the public URL and always wants it green first, so "it
-  only reviews" is never the right shortcut. The reviewing agent is told the
+  only reviews" is never the right shortcut. The one exception is the mode
+  decision below: an `agent:ci-only` PR gets no stack, by the owner's choice. The reviewing agent is told the
   address too (`previewNote()` → the review prompt's `{{PREVIEW}}`), since an
   adopted PR's body doesn't carry it.
 - **`prompts/green.md` is written for somebody else's code.** Fix the cause,
@@ -306,6 +324,9 @@ A human always merges.
   notice or error that asks a human to do something carries the exact
   commands, filled in, in one block (plus the browser way, and how to back
   out). The rules are in `.claude/skills/hand-over/SKILL.md`.
+- **The owner changes the review chain by asking an agent.** The procedure
+  (draft, `just config-check`, rename over the live file) is in
+  `.claude/skills/review-steps/SKILL.md`. Keep it true when the step format changes.
 - **The repo will be public.** No secrets, hostnames, IPs or personal paths in
   code or docs.
 - Commands in docs are `just` recipes where a project is involved. Keep the
@@ -317,7 +338,7 @@ A human always merges.
 |---|---|
 | `cli.ts` | Commands: `serve`, `status`, `stop`, `doctor`, `setup`, `ref <owner/repo>`, `run <kind> <repo> <n>`, `install-service` / `uninstall-service` (launchd plist / systemd user unit) |
 | `daemon.ts` | The process: GitHub poll loop, scheduler (priority, concurrency, per-branch locks, budget gate), job launch and error→state mapping, page actions, `status()` JSON |
-| `pipeline.ts` | The jobs (`JOBS`): `build`, `adopt`, `review`, `revise`, `discuss`, `ci`, `merge`, `teardown`, `restart`, `pull`. `bringUp()` is the one place that runs `up` and writes the stack row. `agentStep()` runs Claude under the budget. Prompt templates are rendered from `prompts/*.md` with a single-pass `{{VAR}}` |
+| `pipeline.ts` | The jobs (`JOBS`): `build`, `adopt`, `review`, `revise`, `discuss`, `ci`, `merge`, `teardown`, `restart`, `pull`. `bringUp()` is the one place that runs `up` and writes the stack row. `decideMode()` picks stack or CI only (labels, config, triage). `agentStep()` runs Claude under the budget. Prompt templates are rendered from `prompts/*.md` with a single-pass `{{VAR}}` |
 | `agent.ts` | Spawns `claude -p --output-format stream-json --verbose`, with `--session-id` for new sessions and `--resume` to continue. Live usage deltas, tool-activity lines, stall timer, kill switch, rate-limit detection |
 | `transcript.ts` | Parses an agent's `*.jsonl` log into what it said, each tool call and its result, for `GET /api/jobs/<id>/transcript?from=N` (the page polls for new entries). `agentLog(job)` in `pipeline.ts` is the one place that knows each job's log path |
 | `merge.ts` | The pure merge decisions: `assessConflicts()` (agent or human), `hasConflictMarkers()`, `parseMergeReport()` (the agent's `CONFIDENCE` / `NEEDS_HUMAN` trailer), `reviewReasons()` (what makes a pushed merge "needs your review"). The git side (`startMerge`, `conflicts`, `abortMerge`, `commitMerge`) is in `git.ts` |
@@ -375,6 +396,7 @@ just check                    # tsc --noEmit
 just test                     # node --test src/*.test.ts (pure logic: amounts, config, budget, Caddy config)
 just ci                       # both, what .github/workflows/ci.yml runs
 just doctor                   # tools, logins, config, preview proxy
+just config-check [file]      # validate a config as the daemon would; shows the review steps and plugins
 just run build owner/repo 42  # one job inline, no daemon needed
 just stop                     # shut it down, however it was started
 just restart                  # restart the installed service after code changes (launchd / systemd)

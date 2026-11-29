@@ -114,6 +114,23 @@ where:
 @config:
     echo -e "{{ grey }}{{ CONFIG_DIR }}/config.toml{{ normal }}" && cat "{{ CONFIG_DIR }}/config.toml"
 
+# Validate a config file (default: the live one) as the daemon would, prompt files included, and show its review steps and plugins
+config-check file="": _ensure_node_modules
+    #!/usr/bin/env bash
+    set -euo pipefail
+    F="{{ file }}"; F="${F:-{{ CONFIG_DIR }}/config.toml}"
+    # Prompt files resolve next to the LIVE config (prompts/), so a draft is checked against those.
+    PR_DAEMON_CONFIG="{{ CONFIG_DIR }}/config.toml" node -e '
+      const { readFileSync } = require("node:fs");
+      import("./src/config.ts").then((m) => {
+        const c = m.parseConfig(readFileSync(process.argv[1], "utf8"));
+        const show = (steps) => steps.map((s, i) => `  ${i + 1}. ${s.name} (${s.mode}${s.mode === "comment" && !s.revise ? ", no revise" : ""}) prompt=${JSON.stringify(s.prompt.length > 40 ? s.prompt.slice(0, 40) + "…" : s.prompt)}${s.skills.length ? " skills=" + s.skills.join(",") : ""}${s.model ? " model=" + s.model : ""}`).join("\n");
+        console.log(`✓ ${process.argv[1]} is valid\nreview steps:\n${show(c.review.steps)}`);
+        for (const r of c.repos) if (r.steps) console.log(`${r.name} has its own steps:\n${show(r.steps)}`);
+        console.log(`marketplaces: ${c.agent.marketplaces.join(", ") || "none"}\nplugins: ${c.agent.plugins.join(", ") || "none"}`);
+      }).catch((e) => { console.error(`✗ ${e.message}`); process.exit(1); });
+    ' "$F"
+
 # One job inline, no daemon: just run <build|review|revise|teardown|restart> owner/repo 42 ['feedback']
 run kind repo number feedback="": _ensure_node_modules
     #!/usr/bin/env bash

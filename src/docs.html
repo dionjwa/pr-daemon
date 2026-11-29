@@ -72,7 +72,8 @@
       Either way the branch gets the <b>same bring-up</b> — a worktree, your <code>up</code> command, and a
       <b>public preview route</b> (<code>https://&lt;branch&gt;.&lt;domain&gt;</code>, plus one host per service
       the stack declares) — and is then driven green against your <code>check</code> before anybody reviews it.
-      The only difference is whether there is a feature to write.</p>
+      The only difference is whether there is a feature to write. The exception is a branch labelled
+      <code>agent:ci-only</code>: it gets no stack at all, and the repo's CI is its test (below).</p>
 
     <div class="scroll"><table>
       <thead><tr><th>Labelling…</th><th>an issue</th><th>a pull request</th></tr></thead>
@@ -80,6 +81,7 @@
         <tr><td>branch</td><td>created, named <code>42-dark-mode</code></td><td>the PR's own, whatever it is called</td></tr>
         <tr><td>worktree + <code>up</code> + <b>public preview URL</b></td><td class="yes">yes</td><td class="yes">yes — the same command, the same env, the same Caddy route</td></tr>
         <tr><td>health probes, auto-restart</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+        <tr><td>stack or CI only, decided once and kept as a label</td><td class="yes">yes, before <code>up</code></td><td class="yes">yes, before <code>up</code></td></tr>
         <tr><td>an agent writes the feature</td><td class="yes">yes, from the issue text</td><td class="no">nothing to write: the code is already in the PR</td></tr>
         <tr><td>driven green against your <code>check</code></td><td class="yes">yes, before the PR opens</td><td class="yes">yes, before the review — the same fix rounds, committed and pushed to your branch</td></tr>
         <tr><td>review steps (<code>[[review.steps]]</code>), each a fresh agent</td><td class="yes">yes</td><td class="yes">yes</td></tr>
@@ -330,9 +332,15 @@ stateDiagram-v2
   Restarting --> Up : the restart worked
   Restarting --> Down : it did not
   Degraded --> Up : you fix DNS, Caddy or proxy_host
-  Up --> Stopped : Tear down (down; row and worktree stay)
+  state "CI only" as Ci
+  Up --> Stopped : Tear down (down, row and worktree stay)
   Stopped --> Restarting : Restart, or a /pr-daemon comment
   Up --> [*] : PR or issue closed, label removed
+
+  [*] --> Ci : the agent:ci-only label (no up at all)
+  Up --> Ci : label swapped to agent:ci-only (down)
+  Ci --> Unknown : label swapped to agent:stack (up)
+  Ci --> [*] : PR or issue closed, label removed
 
   classDef rest fill:#1f8a4c,stroke:#1f8a4c,color:#fff
   classDef hold fill:#b26b00,stroke:#b26b00,color:#fff
@@ -342,8 +350,37 @@ stateDiagram-v2
   class Down stop
 </pre>
       <figcaption>Only <b>up</b> counts as ready, so the "your PR is waiting" notification never fires for a
-        preview nobody can open.</figcaption>
+        preview nobody can open. A <b>CI only</b> row has no address and nothing to probe, but it stays live: its CI,
+        merges, review steps and revisions go on, without <code>up</code>.</figcaption>
     </figure>
+  </div>
+</section>
+
+<section>
+  <h2>The labels</h2>
+  <div class="pad">
+    <p><code>agent</code> is the one you use. The rest say where things are, and two of them (the mode) are yours to
+      swap. With another <code>label</code> in config.toml, each name starts with that instead.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Label</th><th>Set by</th><th>Means</th><th>Change it yourself?</th></tr></thead>
+      <tbody>
+        <tr><td><code>agent</code></td><td>you</td><td>Work on this: build the issue, or adopt the PR.</td>
+          <td class="yes">Yes. Add it to start; remove it to stop and clean up (a PR pr-daemon opened is closed, yours is left open).</td></tr>
+        <tr><td><code>agent:stack</code></td><td>pr-daemon or you</td><td>The full stack and a preview URL.</td>
+          <td class="yes">Yes. With <code>agent</code>, it skips the triage. Swapped for <code>agent:ci-only</code> on the PR, the next poll stops the stack.</td></tr>
+        <tr><td><code>agent:ci-only</code></td><td>pr-daemon or you</td><td>No stack. Agents work from the code; the repo's CI is the test.</td>
+          <td class="yes">Yes. With <code>agent</code>, it skips the triage. Swapped for <code>agent:stack</code> on the PR, the next poll starts one.</td></tr>
+        <tr><td><code>agent:working</code></td><td>pr-daemon</td><td>An agent is on it now.</td><td class="no">No: pr-daemon sets the status labels and puts them back.</td></tr>
+        <tr><td><code>agent:in-review</code></td><td>pr-daemon</td><td>The PR is open and waiting for you.</td><td class="no">No.</td></tr>
+        <tr><td><code>agent:paused</code></td><td>pr-daemon</td><td>Out of budget: resumes by itself, or with Resume after the per-issue cap.</td><td class="no">No: Resume on the status page.</td></tr>
+        <tr><td><code>agent:failed</code></td><td>pr-daemon</td><td>It gave up; a comment says why.</td><td class="no">No: removing it does nothing. Retry on the status page, or remove and re-add <code>agent</code>.</td></tr>
+      </tbody>
+    </table></div>
+    <p>How the mode is chosen, first match wins: a mode label on the issue or PR; the repo's <code>stack_mode</code>
+      (or <code>stacks.mode</code>) when it is <code>"stack"</code> or <code>"ci-only"</code>; with <code>"auto"</code>, a
+      short triage agent that reads the work and the repo and leans to the stack when unsure. A repo with no CI
+      workflows and no <code>ci_check</code> always gets the stack. The answer goes on as a label, so it is never asked
+      twice, and an agent never changes it.</p>
   </div>
 </section>
 

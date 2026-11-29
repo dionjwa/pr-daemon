@@ -95,6 +95,13 @@ tests. pr-daemon runs it after the agent says it's finished, and on failure
 resumes the same agent session to fix it (up to {{MAX_ATTEMPTS}} rounds on
 this machine). Keep it fast and deterministic. Leave it out, or set `check = ""`, to trust the agent.
 
+Some work needs no running stack at all (docs, CI config, code the unit tests
+cover). pr-daemon then works **CI only** (the `agent:ci-only` label): it never
+runs `up`, and `check` is replaced by the repo's `ci_check` in config.toml, a
+check that needs no stack (`just test-unit`, say), or by nothing. So if your
+`check` needs the stack, a second recipe that doesn't (unit tests, type
+check) makes CI-only work safer.
+
 This is the *inner* gate. Your repository's own CI is the outer one: pr-daemon
 pushes as you, so your normal workflows run on every push, and it watches their
 result on the pull request. A failing check gets an agent that reads the

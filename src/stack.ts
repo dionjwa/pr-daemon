@@ -148,8 +148,8 @@ function isLoopback(url: string): boolean {
 export type HealthState = "up" | "degraded" | "down";
 
 /** A stack row's state in one word, for the page, `status` and `doctor`. */
-export function stackState(s: { healthy: number; public_ok: number; stopped_at?: number | null }): HealthState | "unknown" | "stopped" {
-  return s.stopped_at ? "stopped" : s.healthy === -1 ? "unknown" : s.healthy === 0 ? "down" : s.public_ok === 0 ? "degraded" : "up";
+export function stackState(s: { healthy: number; public_ok: number; stopped_at?: number | null; mode?: string }): HealthState | "unknown" | "stopped" | "ci-only" {
+  return s.mode === "ci" ? "ci-only" : s.stopped_at ? "stopped" : s.healthy === -1 ? "unknown" : s.healthy === 0 ? "down" : s.public_ok === 0 ? "degraded" : "up";
 }
 
 /** Another running stack that uses one of this stack's ports. */

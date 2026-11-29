@@ -120,7 +120,7 @@ const stackOf = (branch: string, url: string, repo = "o/r", routes: Record<strin
   repo, branch, issue: Number(branch.split("-")[0]), worktree: "/w", url, pr: null, builder_session: "", healthy: 1, error: "", networks: "",
   routes: JSON.stringify(routes), public_ok: -1, local_code: null, public_code: null,
   checks_state: "", checks_detail: "", checks_sha: "", checks_at: null, checked_at: null, created_at: 0,
-  mergeable: "", merge_note: "", merge_level: "", merge_at: null, stopped_at: null,
+  mergeable: "", merge_note: "", merge_level: "", merge_at: null, stopped_at: null, mode: "stack",
 });
 
 test("a stack torn down by hand is stopped and gets no route", () => {
@@ -824,4 +824,75 @@ test("plugins: config, and the plan only adds what's missing", () => {
   });
   assert.equal(pluginHelp([{ what: "marketplace a/b", error: "" }, { what: "plugin x@y", error: "" }], true),
     "just container-shell\nclaude plugin marketplace add a/b\nclaude plugin install x@y");
+});
+
+import { checkFor, ciOnlyNote, modeLabel, parseTriage, swapHelp } from "./pipeline.ts";
+import { modeFromLabels } from "./gh.ts";
+
+test("stack mode: labels, config, triage answer, what agents and people are told", () => {
+  assert.equal(modeFromLabels([{ name: "agent" }, { name: "agent:ci-only" }], "agent"), "ci");
+  assert.equal(modeFromLabels(["agent:stack"], "agent"), "stack");
+  assert.equal(modeFromLabels(["agent:stack", "agent:ci-only"], "agent"), "stack", "both: the one that can do everything");
+  assert.equal(modeFromLabels(["agent", "agent:in-review"], "agent"), null);
+  assert.equal(modeFromLabels(["bot:ci-only"], "agent"), null, "another trigger label's mode isn't ours");
+  assert.equal(modeLabel("agent", "ci"), "agent:ci-only");
+
+  const d = parseConfig("");
+  assert.equal(d.stacks.mode, "auto");
+  assert.equal(d.stacks.triageModel, "");
+  const c = parseConfig(`[stacks]\nmode = "stack"\n[[repos]]\nname = "o/a"\nstack_mode = "ci-only"\nci_check = "just unit"\n[[repos]]\nname = "o/b"\n`);
+  assert.equal(c.stacks.mode, "stack");
+  assert.equal(c.repos[0].stackMode, "ci-only");
+  assert.equal(c.repos[1].stackMode, undefined, "unset: stacks.mode applies");
+  assert.equal(checkFor(c.repos[0], true), "just unit");
+  assert.equal(checkFor(c.repos[0], false), "just pr-daemon-check");
+  assert.equal(checkFor(c.repos[1], true), "", "no ci_check: CI is the only test");
+  assert.throws(() => parseConfig(`[stacks]\nmode = "never"\n`), /stacks.mode must be one of: auto, stack, ci-only/);
+
+  assert.deepEqual(parseTriage("I looked.\n\nSTACK: no\nREASON: docs only."), { stack: false, reason: "docs only." });
+  assert.deepEqual(parseTriage("**STACK: YES**\n**REASON:** a UI change**"), { stack: true, reason: "a UI change" });
+  assert.equal(parseTriage("STACK: no\nthen changed my mind\nSTACK: yes\nREASON: e2e")?.stack, true, "the last answer counts");
+  assert.equal(parseTriage("no idea"), null);
+
+  const note = ciOnlyNote(c.repos[0], "agent");
+  assert.match(note, /CI ONLY/);
+  assert.match(note, /don't run `just pr-daemon-up`/);
+  assert.match(note, /`just unit` is the check here/);
+  assert.match(note, /agent:stack/);
+  const help = swapHelp("o/a", 7, "agent", "ci", true);
+  assert.match(help, /remove `agent:ci-only` and add `agent:stack`/);
+  assert.match(help, /gh pr edit 7 -R o\/a --remove-label 'agent:ci-only' --add-label 'agent:stack'/);
+  assert.match(swapHelp("o/a", 7, "agent", "stack", false), /gh issue edit 7/);
+
+  assert.equal(stack.stackState({ healthy: -1, public_ok: -1, stopped_at: null, mode: "ci" }), "ci-only");
+  assert.equal(stack.stackState({ healthy: 1, public_ok: -1, stopped_at: null, mode: "stack" }), "up");
+});
+
+import { teardown } from "./pipeline.ts";
+
+test("stack mode switch: to CI only stops the stack and keeps the row; Restart refuses a CI-only row; to a stack brings it up", async () => {
+  const wt = mkdtempSync(join(tmpdir(), "prd-"));
+  const store = new Store(openDb(join(wt, "t.db")));
+  const cfg = parseConfig('[[repos]]\nname = "o/r"\n');
+  const repo = { ...cfg.repos[0], down: "echo down >> log", up: "echo up >> log; echo http://new" };
+  store.upsertStack({ repo: "o/r", branch: "9-x", issue: 9, worktree: wt, url: "http://old", healthy: 1 });
+  const ctx = (kind: "teardown" | "restart", payload: object, key: string) => ({ store, cfg: () => cfg, repo,
+    job: store.job(store.enqueue({ repo: "o/r", kind, number: 9, branch: "9-x", trigger_key: key, payload })!)! } as unknown as Ctx);
+
+  await teardown(ctx("teardown", { toCi: true }, "a"));
+  let s = store.stack("o/r", "9-x")!;
+  assert.equal(s.mode, "ci");
+  assert.equal(s.url, "", "no address: Caddy drops its route");
+  assert.equal(s.stopped_at, null, "still live: CI, merges and reviews go on");
+  assert.equal(stack.stackState(s), "ci-only");
+  assert.equal(readFileSync(join(wt, "log"), "utf8"), "down\n");
+
+  await assert.rejects(restart(ctx("restart", {}, "b")), /CI only, so there is no stack to restart/);
+  assert.equal(readFileSync(join(wt, "log"), "utf8"), "down\n", "nothing ran");
+
+  await restart(ctx("restart", { toStack: true }, "c"));
+  s = store.stack("o/r", "9-x")!;
+  assert.equal(s.mode, "stack");
+  assert.equal(s.url, "http://new");
+  assert.equal(readFileSync(join(wt, "log"), "utf8"), "down\nup\n", "up only: there was nothing to take down");
 });

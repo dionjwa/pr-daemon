@@ -496,6 +496,7 @@ export class Daemon {
       // Torn down by hand: parked until Restart (or a /pr-daemon comment brings
       // it up). Nothing automatic acts on it, since that would bring it back.
       if (s.stopped_at) continue;
+      if (this.pollMode(repo, s, pr)) continue;
       await this.pollPull(repo, s, pr);
       await this.pollMerge(repo, s, pr);
       await this.pollChecks(repo, s, pr);
@@ -512,6 +513,30 @@ export class Daemon {
       const gone = store.clearNotices(repo, [n]);
       if (gone.length) { unnotify(gone); store.event(`cleared ${gone.length} notice(s) about ${repo}#${n}: it closed`); }
     }
+  }
+
+  /**
+   * The mode label on the PR (`agent:stack` / `agent:ci-only`) is the
+   * person's lever: when it no longer matches the row, start or stop the
+   * stack. Only on an open PR, never while work is on the branch (the loop
+   * skips busy branches), and no label at all changes nothing, so a PR from
+   * before mode labels keeps the stack it has. Queues one job; true if it did.
+   */
+  private pollMode(repo: string, s: Stack, pr: gh.PR | null): boolean {
+    if (!pr || pr.state !== "open") return false;
+    const want = gh.modeFromLabels(pr.labels ?? [], this.cfg.label);
+    if (!want || want === (s.mode === "ci" ? "ci" : "stack")) return false;
+    // busy() doesn't count teardowns, so a switch already queued is found here.
+    const mine = this.store.jobs(200).filter((j) => j.repo === repo && j.branch === s.branch && j.trigger_key.startsWith("mode:"));
+    if (mine.some((j) => ["queued", "running"].includes(j.state))) return true;
+    // One that failed (the trust check, say) isn't retried every poll: only once the PR's head moves.
+    const last = mine.sort((a, b) => b.id - a.id)[0];
+    if (last?.state === "failed" && last.trigger_key.includes(`:${want}:`) && last.trigger_key.endsWith(`:${pr.head.sha}`)) return false;
+    const id = this.store.enqueue(want === "ci"
+      ? { repo, kind: "teardown", number: s.issue, branch: s.branch, pr: s.pr, trigger_key: `mode:${repo}:${s.branch}:ci:${Date.now()}:${pr.head.sha}`, payload: { toCi: true } }
+      : { repo, kind: "restart", number: s.issue, branch: s.branch, pr: s.pr, trigger_key: `mode:${repo}:${s.branch}:stack:${Date.now()}:${pr.head.sha}`, payload: { toStack: true } });
+    if (id) this.store.event(`PR #${s.pr} is labelled ${want === "ci" ? "CI only" : "for a stack"}: queued ${want === "ci" ? "stopping its stack" : "starting its stack"}`, id);
+    return !!id;
   }
 
   /**

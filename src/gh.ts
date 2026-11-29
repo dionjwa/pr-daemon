@@ -228,6 +228,7 @@ export interface PR {
   number: number; title: string; state: string; merged_at: string | null; base: { ref: string; sha: string }; html_url: string;
   /** `repo` is null for a fork whose repository is gone; a fork's full_name isn't this repo. */
   head: { ref: string; sha: string; repo: { full_name: string } | null };
+  labels?: { name: string }[];
   /** GitHub works this out lazily after a push to either side: null means "not known yet, ask again". */
   mergeable?: boolean | null;
   /** dirty (conflicts), behind, clean, blocked, unstable, has_hooks, draft, or unknown. */
@@ -484,12 +485,38 @@ export async function ensureLabels(repo: string, label: string): Promise<void> {
     [`${label}:in-review`, "0e8a16", "pr-daemon opened a PR; waiting for a human"],
     [`${label}:paused`, "c5def5", "pr-daemon paused this (token budget); resumes automatically"],
     [`${label}:failed`, "d93f0b", "pr-daemon gave up; see the issue comments"],
+    [`${label}:stack`, "1d76db", "pr-daemon runs a full dev stack and preview for this (swap for :ci-only to stop it)"],
+    [`${label}:ci-only`, "bfd4f2", "pr-daemon works from CI alone, no dev stack (swap for :stack to start one)"],
   ];
   await Promise.all(labels.map(([name, color, desc]) =>
     run("gh", ["label", "create", name, "-R", repo, "--color", color, "--description", desc])));
 }
 
 const labelsReady = new Set<string>();
+
+/**
+ * The stack mode a set of labels asks for: `<label>:stack` or `<label>:ci-only`,
+ * or null for neither. Both at once is read as stack, the one that can do
+ * everything (and is what a person adding a label most likely meant). Pure.
+ */
+export function modeFromLabels(labels: { name: string }[] | string[], label: string): "stack" | "ci" | null {
+  const names = labels.map((l) => (typeof l === "string" ? l : l.name));
+  return names.includes(`${label}:stack`) ? "stack" : names.includes(`${label}:ci-only`) ? "ci" : null;
+}
+
+export async function labelsOf(repo: string, n: number): Promise<string[]> {
+  return (await api<{ name: string }[]>(`repos/${repo}/issues/${n}/labels`)).map((l) => l.name);
+}
+
+/** Put exactly one mode label on an issue or PR (`<label>:stack` or `<label>:ci-only`). */
+export async function setMode(repo: string, n: number, label: string, mode: "stack" | "ci"): Promise<void> {
+  if (!labelsReady.has(repo)) { await ensureLabels(repo, label); labelsReady.add(repo); }
+  const want = `${label}:${mode === "ci" ? "ci-only" : "stack"}`;
+  const other = `${label}:${mode === "ci" ? "stack" : "ci-only"}`;
+  const has = await labelsOf(repo, n);
+  if (has.includes(other)) await run("gh", ["api", "-X", "DELETE", `repos/${repo}/issues/${n}/labels/${encodeURIComponent(other)}`]);
+  if (!has.includes(want)) await run("gh", ["api", "-X", "POST", `repos/${repo}/issues/${n}/labels`, "-f", `labels[]=${want}`]);
+}
 
 /** Set exactly one of the status labels (or none). Only touches labels the issue has. */
 export async function setStatus(repo: string, n: number, label: string, status: "working" | "in-review" | "paused" | "failed" | null): Promise<void> {

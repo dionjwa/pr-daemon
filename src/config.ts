@@ -54,7 +54,18 @@ export interface RepoConfig {
   actions: boolean;
   /** This repo's own review chain (`[[repos.steps]]`), instead of `[[review.steps]]`. */
   steps?: ReviewStep[];
+  /** How a new PR's stack mode is chosen here; unset = `stacks.mode`. */
+  stackMode?: StackChoice;
+  /** The local gate on a CI-only branch: a check that needs no stack. "" = none, CI is the only test. */
+  ciCheck: string;
 }
+
+/**
+ * How a new branch's stack mode is chosen when its issue or PR has no mode
+ * label yet: "auto" asks a short triage agent, the other two decide without
+ * one. A mode label (`agent:stack`, `agent:ci-only`) always wins.
+ */
+export type StackChoice = "auto" | "stack" | "ci-only";
 
 /**
  * One agent in the review chain that runs after a build or an adoption
@@ -175,6 +186,10 @@ export interface Config {
   stacks: {
     healthEveryMs: number;
     autoRestart: boolean;
+    /** How a new branch's stack mode is chosen (see StackChoice). */
+    mode: StackChoice;
+    /** The triage agent's model; "" = agent.model. */
+    triageModel: string;
   };
   /** The project's own CI on a PR pr-daemon pushed. */
   checks: {
@@ -300,6 +315,18 @@ health_every = "5m"      # check each preview URL
 auto_restart = true      # restart a preview stack that stopped answering
                          # A stack is never stopped on a timer: it goes away when its PR or issue
                          # closes, when the label comes off, or when you press Tear down.
+# Does a branch get a whole dev stack, or only your CI? Decided ONCE per issue
+# or PR and kept as a label on it, which you can swap at any time:
+#   agent:stack     the full stack and its preview URL (what pr-daemon always did)
+#   agent:ci-only   no stack: agents test what runs without one (ci_check), and
+#                   your repo's CI on the PR is the real test
+# Swapping the label on an open PR starts or stops its stack on the next poll.
+mode = "auto"            # how a new branch is decided when it has neither label:
+                         #   "auto"    a short triage agent reads the issue (or PR) and the repo
+                         #   "stack"   always the full stack, no triage
+                         #   "ci-only" never a stack, no triage
+                         # A repo can override it: stack_mode under its [[repos]] block.
+# triage_model = ""      # the triage agent's model; unset = agent.model. A small model is enough
 
 [checks]
 # Your repo's own CI (GitHub Actions, or anything that reports a check or a
@@ -461,6 +488,10 @@ admin = "127.0.0.1:2019" # Caddy's admin API (stays local)
 #   up = "just pr-daemon-up"        # start the stack in the background; print its URL last
 #   down = "just pr-daemon-down"    # stop it and delete its data (a restart sets PR_DAEMON_KEEP_DATA=1: keep it)
 #   check = "just pr-daemon-check"  # must pass before a PR opens; "" = trust the agent
+#   ci_check = ""                   # on a CI-only branch (agent:ci-only), the check instead of
+#                                   # \`check\`: one that needs no stack (unit tests, a type check).
+#                                   # "" = none: the PR opens and your CI is the test
+#   stack_mode = "auto"             # this repo's stacks.mode: "auto", "stack" or "ci-only"
 #   proxy_host = "public"           # Host header the app gets via the preview URL: "public" (the
 #                                   # branch's public host) or "upstream" (its local host, for
 #                                   # dev servers that reject unknown hosts)
@@ -572,6 +603,8 @@ export function parseConfig(text: string, checkFiles = true): Config {
     stacks: {
       healthEveryMs: dur(st.health_every, "5m", "stacks.health_every"),
       autoRestart: bool(st.auto_restart, true, "stacks.auto_restart"),
+      mode: oneOf<StackChoice>(st.mode, ["auto", "stack", "ci-only"], "auto", "stacks.mode"),
+      triageModel: str(st.triage_model, ""),
     },
     checks: {
       watch: bool(ck.watch, true, "checks.watch"),
@@ -619,6 +652,8 @@ export function parseConfig(text: string, checkFiles = true): Config {
         workflows: bool(r.workflows, false, `${at}: workflows`),
         actions: bool(r.actions, false, `${at}: actions`),
         ...(r.steps === undefined ? {} : { steps: parseSteps(r.steps, "repos.steps", checkFiles) }),
+        ...(r.stack_mode === undefined ? {} : { stackMode: oneOf<StackChoice>(r.stack_mode, ["auto", "stack", "ci-only"], "auto", `${at}: stack_mode`) }),
+        ciCheck: str(r.ci_check, ""),
       };
     }),
   };

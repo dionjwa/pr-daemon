@@ -298,7 +298,7 @@ async function doctor(): Promise<void> {
     if (stacks.length) console.log(`· ${stacks.length} preview stack(s), as pr-daemon last probed them:`);
     for (const s of stacks) {
       const state = stackState(s);
-      ok(state === "up" || state === "unknown" || state === "stopped", `  ${s.branch}: ${state === "unknown" ? "not probed yet" : state === "stopped" ? "stopped (Tear down; Restart brings it back)" : state}`, errorTail(s.error));
+      ok(["up", "unknown", "stopped", "ci-only"].includes(state), `  ${s.branch}: ${state === "unknown" ? "not probed yet" : state === "stopped" ? "stopped (Tear down; Restart brings it back)" : state === "ci-only" ? "CI only, no stack (swap the PR's label for :stack to start one)" : state}`, errorTail(s.error));
     }
   } catch { /* no database yet: nothing has run */ }
   process.exit(bad ? 1 : 0);

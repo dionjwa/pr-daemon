@@ -66,7 +66,8 @@ and **http://localhost:7377/docs** draws the whole thing as state machines (see 
 |---|---|
 | Open an issue and describe the feature. | — |
 | Want to talk it through first? Comment on the **issue**: `/pr-daemon how would this fit with the editor?` | An agent reads the issue, the conversation and the code, and replies on the issue. It changes nothing. Each new `/pr-daemon` comment continues the same conversation. When you're happy, add the **`agent`** label: the build gets the conversation too, so what you agreed is what it builds. Once the issue has a PR, the same comment revises that PR instead. |
-| Add the **`agent`** label. | Within a minute: labels it `agent:working` and comments with the branch. |
+| Add the **`agent`** label. | Within a minute: labels it `agent:working` and comments with the branch. Then it decides whether the work needs your app running, labels it **`agent:stack`** or **`agent:ci-only`**, and comments why. See [Stack or CI only](#stack-or-ci-only). |
+| Know the answer already? Add **`agent:ci-only`** (no stack, your CI is the test) or **`agent:stack`** with the `agent` label. | Uses yours and doesn't ask. Swap it on the PR later to start or stop the stack. |
 | Wait. Watch at http://localhost:7377 if you like. | Builds, tests, opens a PR, reviews it, and labels the issue `agent:in-review`. |
 | Open the **Preview** link in the PR and try it. | Keeps the stack running and restarts it if it stops. |
 | Watch your own CI run on the PR, as usual. | If a check fails, an agent fixes it and pushes, up to twice per PR. If it's still red after that, it says so on the PR and stops. |
@@ -502,6 +503,58 @@ flowchart LR
 - **Your checks.** Your `check` command is the gate before anything is
   pushed. Your CI is the check after.
 
+### Stack or CI only
+
+Not every change needs your whole app running. A docs fix, a CI change or a
+library change with unit tests can be built and checked from the code, with
+your CI as the test. So each issue or PR is one of two **modes**, decided
+once, when work on it starts:
+
+| Mode | Label | What runs |
+|---|---|---|
+| Full stack | `agent:stack` | What pr-daemon always did: `up`, a preview URL, health checks, screenshots, your `check` before each push. |
+| CI only | `agent:ci-only` | No stack, no preview. Agents test what runs without one: `ci_check` if the repo sets one, else its unit tests and type checks. Your CI on the PR is the real test, and pr-daemon fixes it when it goes red. |
+
+How the mode is chosen, first match wins:
+
+1. **A label you added** to the issue or PR.
+2. The repo's **`stack_mode`** (or `stacks.mode` for all repos): `"stack"` or
+   `"ci-only"` decides without asking.
+3. With **`"auto"`** (the default): a short triage agent reads the issue (or
+   PR) and the repo and answers yes or no. It leans to the stack when unsure.
+   A repo with no CI workflows and no `ci_check` always gets the stack,
+   because without one nothing would test the work.
+
+pr-daemon puts the label on the issue (and on the PR when it opens) and
+comments why. **To change it, swap the label on the PR.** On the next poll
+pr-daemon starts the stack (`agent:stack`) or stops it (`agent:ci-only`). The
+PR's work, CI fixes, merges and reviews carry on either way. An agent never
+changes the mode: one that needs the stack says so in its PR comment.
+
+```bash
+gh pr edit 42 --remove-label agent:ci-only --add-label agent:stack   # give PR 42 a stack
+```
+
+### The labels
+
+`agent` is the label you use. The others are pr-daemon's way of telling you
+where things are. With a different `label` in `config.toml`, every name
+starts with that instead.
+
+| Label | Set by | Means | Change it yourself? |
+|---|---|---|---|
+| `agent` | you | Work on this. On an issue: build it. On a PR: adopt it. | **Yes.** Add it to start. Remove it to stop: running agents are cancelled, the stack and worktree go, and a PR pr-daemon opened is closed (yours is left open). |
+| `agent:stack` | pr-daemon or you | This gets the full stack and a preview. | **Yes.** Add it with `agent` to skip the triage, or swap it for `agent:ci-only` on the PR to stop the stack. |
+| `agent:ci-only` | pr-daemon or you | No stack: agents work from the code, and your CI is the test. | **Yes.** Add it with `agent` to skip the triage, or swap it for `agent:stack` on the PR to start a stack. |
+| `agent:working` | pr-daemon | An agent is working on it now. | No. pr-daemon sets the status labels as it goes, and puts them back. |
+| `agent:in-review` | pr-daemon | The PR is open and waiting for you. | No. |
+| `agent:paused` | pr-daemon | Out of budget. It resumes by itself, or after you press **Resume** when the per-issue cap was hit. | No. Use **Resume** on the status page. |
+| `agent:failed` | pr-daemon | It gave up. A comment says why. | No: removing it changes nothing. Press **Retry** on the status page, or remove and re-add `agent` to start over. On a PR, a `/pr-daemon <what to do>` comment works too. |
+
+The status labels are on whatever you labelled: the issue for a build, the PR
+for an adopted one. The mode label is on the issue and, once there is one, on
+the PR, which is the one pr-daemon watches.
+
 **http://localhost:7377/docs** draws the full detail as state machines: the
 thing you labelled, the PR while it waits for you (with the review steps),
 one job, and one preview stack. It's the quickest way to see where something
@@ -705,6 +758,8 @@ See the comments in `~/.pr-daemon/config.toml`. The main ones:
 | `agent.plugins` / `agent.marketplaces` | `[]` | Claude Code plugins every agent gets (`name@marketplace`), installed by pr-daemon. It only adds |
 | `[[review.steps]]` | one step: `review` | The agents that review a PR, in order, each with its prompt, skills and mode. See [Review steps](#review-steps) |
 | `stacks.auto_restart` | `true` | Restart preview stacks that stop answering |
+| `stacks.mode` | `auto` | How a new issue or PR gets its mode when it has no `agent:stack` / `agent:ci-only` label: `auto` (a triage agent decides), `stack` or `ci-only`. See [Stack or CI only](#stack-or-ci-only) |
+| `stacks.triage_model` | `agent.model` | The model of that triage agent. A small one is enough |
 | `checks.watch` | `true` | Read each open PR's checks (your own CI) and show them |
 | `checks.fix` | `true` | Put an agent on a failing check |
 | `checks.max_rounds` | `2` | Automatic fix rounds per PR before it stops and says so |
@@ -717,6 +772,8 @@ See the comments in `~/.pr-daemon/config.toml`. The main ones:
 | `preview.proxy` | `auto` | `auto` / `binary` / `docker` / `off` |
 | `preview.tls` | `auto` | `auto` (Let's Encrypt) / `internal` (testing) / `off` (plain http) |
 | `[[repos]] up / down / check` | `just pr-daemon-up` / `-down` / `-check` | Override for projects without `just` |
+| `[[repos]] stack_mode` | `stacks.mode` | This repo's mode choice: `auto`, `stack` or `ci-only` |
+| `[[repos]] ci_check` | `""` | On a CI-only branch, the check that replaces `check`: one that needs no stack (unit tests, a type check). `""`: none, your CI is the only test |
 | `[[repos]] proxy_host` | `public` | Host header the app sees through the preview proxy: `public` or `upstream` |
 | `[[repos]] workflows` | `false` | Agents may edit `.github/workflows/` in this repo, each change flagged for your review. See [Letting agents edit workflows](#letting-agents-edit-workflows) |
 | `[[repos]] actions` | `false` | `github-actions[bot]` may direct the agent in this repo, as an allowed user does. Private repos only. See [Safety](#safety) |

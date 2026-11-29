@@ -71,6 +71,8 @@ interface Payload {
   reviewJob?: number; deleteBranch?: boolean; closePr?: boolean; why?: string; sha?: string; failing?: string;
   /** merge: what the merge started from, saved so a paused job resumes the same merge. */
   merge?: { before: string; baseSha: string; mergeBase: string; conflicts: git.Conflict[]; cautions: string[] };
+  /** teardown/restart queued because a person swapped the mode label: to CI only (down, keep the row) or to a stack (up). */
+  toCi?: boolean; toStack?: boolean;
 }
 function payload(job: Job): Payload {
   try { return JSON.parse(job.payload || "{}"); } catch { return {}; }
@@ -198,6 +200,117 @@ function upFailedNote(cmd: string, output: string, out: string): string {
 }
 
 /**
+// ---------------------------------------------------------------- stack mode
+// A branch either gets the project's whole dev stack (`agent:stack`) or works
+// from CI alone (`agent:ci-only`): no `up`, no preview, no health probes, and
+// the repo's CI on the PR is the test. It is decided once, when a build or an
+// adopt starts, and kept as a label on the issue or PR, so a person sees it
+// and can swap it: the poll then starts or stops the stack (Daemon.pollMode).
+// The row's `mode` is what the jobs read; the label is what a person changes.
+
+/** A branch is CI only: its stack row says so. Every job's `up` and check go through this. */
+export function isCiOnly(store: Store, repo: string, branch: string): boolean {
+  return store.stack(repo, branch)?.mode === "ci";
+}
+
+/** The command a branch's check runs: `ci_check` on a CI-only branch ("" = none), else `check`. */
+export const checkFor = (repo: RepoConfig, ci: boolean): string => (ci ? repo.ciCheck : repo.check);
+
+/** What an agent is told on a CI-only branch, in place of the stack's address (`{{STACK_NOTE}}`). */
+export function ciOnlyNote(repo: RepoConfig, label: string): string {
+  return `This branch is CI ONLY (the \`${label}:ci-only\` label): no dev stack runs for it and there is no preview URL. ` +
+    `Don't start one: don't run \`${repo.up}\`, docker compose or a dev server, and take no screenshots. ` +
+    `Test what runs without a stack: ${repo.ciCheck ? `\`${repo.ciCheck}\` is the check here, plus` : "the project's"} unit tests, type checks and build. ` +
+    `The repository's CI on the PR is the real test; pr-daemon puts an agent on it when it goes red. ` +
+    `If the work can't be done or checked without the stack, say so in your summary: a person swaps the label for \`${label}:stack\`.`;
+}
+
+/** `{{STACK_NOTE}}` for a job on a PR: the running stack's address, or the CI-only note. */
+function stackNoteFor(ctx: Ctx, branch: string, s: stack.UpResult | null, out: string): string {
+  if (!s) return ciOnlyNote(ctx.repo, ctx.cfg().label);
+  if (!s.ok) return upFailedNote(ctx.repo.up, s.error, out);
+  return `The stack for this branch is running at ${stackWhere(ctx.cfg(), branch, s)} Restart it with \`${ctx.repo.up}\` (idempotent) if you change something it depends on. ` +
+    `If the UI changed, save fresh screenshots to \`${out}/screenshots/*.png\`.`;
+}
+
+/** The triage agent's answer: its last `STACK:` and `REASON:` lines. null when it gave none. Pure. */
+export function parseTriage(text: string): { stack: boolean; reason: string } | null {
+  const stackLine = [...text.matchAll(/^\W*STACK:\W*(yes|no)\b/gim)].at(-1);
+  if (!stackLine) return null;
+  const reason = [...text.matchAll(/^\W*REASON:\W*(.+)$/gim)].at(-1)?.[1].replace(/\*+$/, "").trim() ?? "";
+  return { stack: stackLine[1].toLowerCase() === "yes", reason };
+}
+
+/** The label a mode is spelled as, and the other one. */
+export const modeLabel = (label: string, mode: "stack" | "ci") => `${label}:${mode === "ci" ? "ci-only" : "stack"}`;
+
+/** How a person swaps a branch's mode, for the comment that announces it. */
+export function swapHelp(repoName: string, n: number, label: string, mode: "stack" | "ci", isPr: boolean): string {
+  const other = mode === "ci" ? "stack" : "ci";
+  return `To change it, swap the label on this ${isPr ? "PR" : "issue"} (on the PR once it's open): remove \`${modeLabel(label, mode)}\` and add \`${modeLabel(label, other)}\`. ` +
+    `pr-daemon ${other === "stack" ? "starts the stack" : "stops the stack"} on its next poll.\n\n` +
+    "```bash\n" + `gh ${isPr ? "pr" : "issue"} edit ${n} -R ${repoName} --remove-label '${modeLabel(label, mode)}' --add-label '${modeLabel(label, other)}'\n` + "```";
+}
+
+/**
+ * Decide whether a new branch gets a stack, once: a mode label a person put on
+ * the issue or PR wins; else the repo's `stack_mode` (or `stacks.mode`); with
+ * "auto", a short triage agent reads the work and the repo. The answer goes on
+ * as a label, so it isn't asked again (a resumed build finds it) and a person
+ * can see and swap it. A triage that fails gives the full stack: what
+ * pr-daemon always did, and the one that can't miss anything.
+ */
+async function decideMode(ctx: Ctx, o: { n: number; isPr: boolean; what: string; where: string; wt: string; out: string }): Promise<"stack" | "ci"> {
+  const { store, job, repo } = ctx;
+  const cfg = ctx.cfg();
+  const set = gh.modeFromLabels(await gh.labelsOf(repo.name, o.n), cfg.label);
+  if (set) {
+    store.event(`${set === "ci" ? "CI only, no stack" : "full stack"}: the \`${modeLabel(cfg.label, set)}\` label says so`, job.id);
+    return set;
+  }
+  const choice = repo.stackMode ?? cfg.stacks.mode;
+  let mode: "stack" | "ci" = "stack";
+  let reason = "";
+  if (choice !== "auto") {
+    mode = choice === "ci-only" ? "ci" : "stack";
+    reason = `stack_mode is "${choice}" for this repo`;
+  } else if (!existsSync(join(o.wt, ".github", "workflows")) && !repo.ciCheck) {
+    reason = "this repo has no GitHub Actions workflows and no `ci_check`, so without a stack nothing would test the work";
+  } else {
+    const text = prompt("triage", { REPO: repo.name, UP_CMD: repo.up, WHAT: o.what, WHERE: o.where,
+      CI_CHECK: repo.ciCheck ? `\`${repo.ciCheck}\`` : "none: the repository's CI would be the only test" });
+    writeFileSync(join(o.out, `prompt-triage-${job.id}.md`), text);
+    // It was told to change nothing. If it did anyway, undo it, or the next commit would carry it.
+    const before = await git.head(o.wt);
+    const clean = await git.isClean(o.wt);
+    try {
+      const answer = parseTriage(await agentStep(ctx, { prompt: text, log: join(o.out, `agent-triage-${job.id}.jsonl`), issue: o.n,
+        keepSession: false, model: cfg.stacks.triageModel || undefined, maxTurns: 20 }));
+      if (answer) { mode = answer.stack ? "stack" : "ci"; reason = answer.reason || (answer.stack ? "the triage agent wants the stack" : "the triage agent says CI is enough"); }
+      else reason = "the triage agent gave no answer, so the full stack (the safe choice)";
+    } catch (e) {
+      if (e instanceof PauseError || e instanceof CancelError) throw e;
+      reason = `the triage agent failed (${lastLine((e as Error).message)}), so the full stack (the safe choice)`;
+    }
+    if (clean && ((await git.head(o.wt)) !== before || !(await git.isClean(o.wt)))) {
+      await git.resetTo(o.wt, before);
+      store.event("the triage agent changed files although it was told not to; undone", job.id, "warn");
+    }
+  }
+  await gh.setMode(repo.name, o.n, cfg.label, mode);
+  store.event(`${mode === "ci" ? "CI only, no stack" : "full stack"}: ${reason}`, job.id);
+  if (choice === "auto") {
+    await gh.comment(repo.name, o.n, `🧭 **pr-daemon**: ${mode === "ci" ? "**CI only**, no dev stack. Agents test what runs without one, and the repo's CI on the PR is the test." : "**full stack**, with a preview."} ${reason}\n\n${swapHelp(repo.name, o.n, cfg.label, mode, o.isPr)}`);
+  }
+  return mode;
+}
+
+/** A CI-only branch's row: no stack, no address, nothing to probe. The CI, merge and catch-up watches run on it. */
+function ciRow(ctx: Ctx, o: { branch: string; wt: string; issue: number; pr?: number }): void {
+  ctx.store.upsertStack({ repo: ctx.repo.name, branch: o.branch, issue: o.issue, worktree: o.wt, ...(o.pr ? { pr: o.pr } : {}),
+    mode: "ci", url: "", routes: "", healthy: -1, public_ok: -1, error: "", stopped_at: null, checked_at: Date.now() });
+}
+
 /**
  * What an agent is told about `.github/workflows/`, the `{{WORKFLOWS}}` in
  * every prompt that commits. A workflow runs with the repo's secrets, so an
@@ -406,15 +519,21 @@ export async function build(ctx: Ctx): Promise<void> {
   await gh.setStatus(repo.name, n, cfg.label, "working");
   if (!resuming) await gh.comment(repo.name, n, `🛠️ **pr-daemon** is on it.\n- branch: \`${branch}\`\n- status: ${ctx.statusUrl} (on the pr-daemon machine)`);
 
+  // A whole stack, or CI only: decided once, before anything starts.
+  const ci = (await decideMode(ctx, { n, isPr: false, wt, out, where: `\`${base}\` (the branch \`${branch}\` starts from it)`,
+    what: `Issue #${n} in ${repo.name}: ${issue.title}\n\n${issue.body ?? ""}` })) === "ci";
+  const checkCmd = checkFor(repo, ci);
+
   // Stack first. If it won't start, the agent's first job is to fix that.
-  const pub = publicUrl(cfg, branch);
+  const pub = ci ? "" : publicUrl(cfg, branch);
   const env = publicEnv(cfg, branch);
-  const s = await stack.up(repo.up, wt, env);
-  let url = s.ok ? s.url : store.stack(repo.name, branch)?.url ?? "";
-  store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url, healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
+  const s: stack.UpResult = ci ? { ok: true, url: "", routes: {}, networks: [] } : await stack.up(repo.up, wt, env);
+  let url = ci ? "" : s.ok ? s.url : store.stack(repo.name, branch)?.url ?? "";
+  if (ci) ciRow(ctx, { branch, wt, issue: n });
+  else store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, mode: "stack", url, healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
     networks: withNetworks(store.stack(repo.name, branch)?.networks, s.networks), checked_at: Date.now() });
   if (!s.ok) store.event(`\`${repo.up}\` failed; the agent has been told to fix it first`, job.id, "warn");
-  const stackNote = s.ok
+  const stackNote = ci ? ciOnlyNote(repo, cfg.label) : s.ok
     ? `The stack for this branch is already running at ${stackWhere(cfg, branch, s)} Restart it with \`${repo.up}\` (idempotent) if you change something it depends on.`
     : upFailedNote(repo.up, s.error, out);
 
@@ -424,7 +543,7 @@ export async function build(ctx: Ctx): Promise<void> {
   if (talk.dropped) store.event(`left ${talk.dropped} issue comment(s) from people not in allowed_users out of the prompt`, job.id);
   const vars = {
     REPO: repo.name, BRANCH: branch, BASE: base, ISSUE_NUMBER: n, ISSUE_TITLE: issue.title, ISSUE_URL: issue.html_url,
-    ISSUE_BODY: issue.body ?? "", DISCUSSION: buildDiscussion(talk.text), OUT: out, PREVIEW_URL: stackWhere(cfg, branch, s), UP_CMD: repo.up, CHECK_CMD: repo.check || "(none)", STACK_NOTE: stackNote,
+    ISSUE_BODY: issue.body ?? "", DISCUSSION: buildDiscussion(talk.text), OUT: out, PREVIEW_URL: ci ? "none (CI only)" : stackWhere(cfg, branch, s), UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)", STACK_NOTE: stackNote,
     REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
   };
   writeFileSync(join(out, "prompt-build.md"), prompt("build", vars));
@@ -441,9 +560,11 @@ export async function build(ctx: Ctx): Promise<void> {
   // preview link and the screenshots honest.
   let down = !s.ok;
   const restartStack = async (): Promise<void> => {
+    if (ci) return;
     const r = await stack.up(repo.up, wt, env);
     url = r.ok ? r.url || url : url;
     vars.PREVIEW_URL = stackWhere(cfg, branch, r);
+    vars.STACK_NOTE = r.ok ? `The stack is running at ${vars.PREVIEW_URL} Restart it with \`${repo.up}\` if you change something it depends on.` : upFailedNote(repo.up, r.error, out);
     store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url, healthy: r.ok ? 1 : 0, error: r.ok ? "" : r.error, ...routesOf(r),
       networks: withNetworks(store.stack(repo.name, branch)?.networks, r.networks), checked_at: Date.now() });
     if (r.ok && down) store.event(`the stack is up now${pub || url ? ` at ${pub || url}` : ""}`, job.id);
@@ -452,7 +573,7 @@ export async function build(ctx: Ctx): Promise<void> {
   };
   await restartStack();
 
-  let result = await stack.check(repo.check, wt);
+  let result = await stack.check(checkCmd, wt);
   for (let attempt = 2; !result.ok && attempt <= cfg.agent.maxAttempts; attempt++) {
     store.event(`check failed; fix round ${attempt}`, job.id, "warn");
     summary = await agentStep(ctx, {
@@ -460,7 +581,7 @@ export async function build(ctx: Ctx): Promise<void> {
       log: agentLog({ ...job, branch })!, resume: store.job(job.id)!.session_id, issue: n,
     });
     await restartStack();
-    result = await stack.check(repo.check, wt);
+    result = await stack.check(checkCmd, wt);
   }
 
   const untracked = await git.commitLeftovers(wt);
@@ -474,25 +595,27 @@ export async function build(ctx: Ctx): Promise<void> {
   if (!result.ok) {
     if (held.comment) await gh.comment(repo.name, n, held.comment);
     await gh.setStatus(repo.name, n, cfg.label, "failed");
-    await gh.comment(repo.name, n, `❌ **pr-daemon** pushed \`${branch}\` but \`${repo.check}\` still fails after ${cfg.agent.maxAttempts} round(s). No PR opened.\n\`\`\`\n${result.output}\n\`\`\``);
+    await gh.comment(repo.name, n, `❌ **pr-daemon** pushed \`${branch}\` but \`${checkCmd}\` still fails after ${cfg.agent.maxAttempts} round(s). No PR opened.\n\`\`\`\n${result.output}\n\`\`\``);
     throw new FailError("check still failing");
   }
 
   // The stack row keeps the last good address (Caddy routes on it), but the
   // PR must not offer a link to a stack that isn't running.
   const shown = down ? "" : url;
-  const prNumber = await publishPr(ctx, { n, branch, base, url: shown, pub, out, issueTitle: issue.title });
+  const prNumber = await publishPr(ctx, { n, branch, base, url: shown, pub, out, issueTitle: issue.title, ci });
   store.update(job.id, { pr: prNumber });
+  // The mode goes on the PR too: that is where a person swaps it from now on.
+  await gh.setMode(repo.name, prNumber, cfg.label, ci ? "ci" : "stack").catch((e) => store.event(`couldn't label PR #${prNumber}: ${(e as Error).message}`, job.id, "warn"));
   store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, pr: prNumber, builder_session: store.job(job.id)!.session_id });
   await gh.setStatus(repo.name, n, cfg.label, "in-review");
   if (held.comment) await gh.comment(repo.name, prNumber, held.comment);
-  await gh.comment(repo.name, n, `✅ **pr-daemon** opened #${prNumber}. Preview: ${pub || shown || "_not running_"}`);
+  await gh.comment(repo.name, n, `✅ **pr-daemon** opened #${prNumber}. Preview: ${ci ? `none: CI only (\`${modeLabel(cfg.label, "ci")}\`)` : pub || shown || "_not running_"}`);
   ctx.notice = { kind: "ready", level: held.comment ? "warn" : "ok", title: `✅ PR ready: ${repo.name} #${prNumber}`,
     body: `${issue.title}${held.note}`, url: `https://github.com/${repo.name}/pull/${prNumber}` };
   startChain(store, repo.name, prNumber, branch, job.id, `review:${repo.name}#${prNumber}:job${job.id}`);
 }
 
-async function publishPr(ctx: Ctx, o: { n: number; branch: string; base: string; url: string; pub: string; out: string; issueTitle: string }): Promise<number> {
+async function publishPr(ctx: Ctx, o: { n: number; branch: string; base: string; url: string; pub: string; out: string; issueTitle: string; ci?: boolean }): Promise<number> {
   const { repo, store, job } = ctx;
   const read = (f: string) => (existsSync(join(o.out, f)) ? readFileSync(join(o.out, f), "utf8").trim() : "");
   const title = read("pr-title.txt").split("\n")[0] || o.issueTitle;
@@ -502,7 +625,7 @@ async function publishPr(ctx: Ctx, o: { n: number; branch: string; base: string;
 
 ## Try it
 
-${o.pub ? `- **Preview:** ${o.pub}` : `- **Preview:** ${o.url || "_not running_"} (on the pr-daemon machine)`}
+${o.ci ? `- **Preview:** none. This PR is CI only (\`${modeLabel(ctx.cfg().label, "ci")}\`): swap that label for \`${modeLabel(ctx.cfg().label, "stack")}\` to get a running stack` : o.pub ? `- **Preview:** ${o.pub}` : `- **Preview:** ${o.url || "_not running_"} (on the pr-daemon machine)`}
 - Branch: \`${o.branch}\` · ask for changes with a PR comment starting with \`/pr-daemon\` or 😈
 ${shots ? `\n## Screenshots\n\n${shots}` : ""}
 Closes #${o.n}
@@ -585,16 +708,24 @@ export async function adopt(ctx: Ctx): Promise<void> {
   mkdirSync(out, { recursive: true });
   await gh.setStatus(repo.name, n, cfg.label, "working");
 
+  // A whole stack, or CI only: decided once, before anything starts. A
+  // re-adopt (the row is there) keeps what the row says unless a label changed it.
+  const ci = existing && !gh.modeFromLabels(p.labels ?? [], cfg.label) ? existing.mode === "ci"
+    : (await decideMode(ctx, { n, isPr: true, wt, out, where: `the PR's branch \`${branch}\``,
+      what: `Pull request #${n} in ${repo.name}, \`${branch}\` into \`${base}\`: ${p.title}\n\nRead its diff with \`git diff origin/${base}...HEAD\`.` })) === "ci";
+  const checkCmd = checkFor(repo, ci);
+
   // The stack first, and say hello with its address straight away: the point
   // of labelling a PR is to open its public preview, and the check below can
   // take a while.
-  const s = await bringUp(ctx, { branch, wt, issue: n, pr: n });
+  const s: stack.UpResult = ci ? { ok: true, url: "", routes: {}, networks: [] } : await bringUp(ctx, { branch, wt, issue: n, pr: n });
+  if (ci) ciRow(ctx, { branch, wt, issue: n, pr: n });
   if (!s.ok) store.event(`\`${repo.up}\` failed: ${lastLine(s.error)}`, job.id, "warn");
   if (!existing) {
     await gh.comment(repo.name, n, `🛠️ **pr-daemon** picked this up (you labelled it \`${cfg.label}\`).
-- preview: ${s.ok ? publicUrl(cfg, branch) || s.url || "started, but it printed no URL" : `\`${repo.up}\` failed — see the status page`}
+- preview: ${ci ? `none: CI only (\`${modeLabel(cfg.label, "ci")}\`)` : s.ok ? publicUrl(cfg, branch) || s.url || "started, but it printed no URL" : `\`${repo.up}\` failed — see the status page`}
 - branch: \`${branch}\` (yours — pr-daemon won't delete it or close this PR)
-- next: ${repo.check ? `\`${repo.check}\`, fixing it if it fails, then a review` : "a review"}
+- next: ${checkCmd ? `\`${checkCmd}\`, fixing it if it fails, then a review` : ci ? "a review, while your CI runs (pr-daemon fixes it if it goes red)" : "a review"}
 - status: ${ctx.statusUrl} (on the pr-daemon machine)
 
 Ask for changes with a comment starting \`/pr-daemon\`. Remove the \`${cfg.label}\` label to stop and shut the preview down.`);
@@ -605,21 +736,21 @@ Ask for changes with a comment starting \`/pr-daemon\`. Remove the \`${cfg.label
   // re-runs the check first, so a resume that is already green costs nothing.
   const vars = {
     REPO: repo.name, BRANCH: branch, BASE: base, PR_NUMBER: n, PR_TITLE: p.title, PR_URL: p.html_url,
-    OUT: out, UP_CMD: repo.up, CHECK_CMD: repo.check || "(none)", REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
-    STACK_NOTE: s.ok
+    OUT: out, UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)", REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
+    STACK_NOTE: ci ? ciOnlyNote(repo, cfg.label) : s.ok
       ? `The stack for this branch is already running at ${stackWhere(cfg, branch, s)} Restart it with \`${repo.up}\` (idempotent) if you change something it depends on.`
       : upFailedNote(repo.up, s.error, out),
   };
-  let result = await stack.check(repo.check, wt);
+  let result = await stack.check(checkCmd, wt);
   let summary = "";
   let rounds = 0;
   for (; !result.ok && rounds < cfg.agent.maxAttempts; rounds++) {
-    store.event(`\`${repo.check}\` fails; fix round ${rounds + 1} of ${cfg.agent.maxAttempts}`, job.id, "warn");
+    store.event(`\`${checkCmd}\` fails; fix round ${rounds + 1} of ${cfg.agent.maxAttempts}`, job.id, "warn");
     const text = prompt("green", { ...vars, CHECK_OUT: result.output });
     summary = await agentStep(ctx, { prompt: text, log: agentLog({ ...job, branch })!, issue: n,
       resume: store.job(job.id)!.session_id || undefined, fresh: text });
-    await bringUp(ctx, { branch, wt, issue: n, pr: n });   // the agent may have changed what the stack needs
-    result = await stack.check(repo.check, wt);
+    if (!ci) await bringUp(ctx, { branch, wt, issue: n, pr: n });   // the agent may have changed what the stack needs
+    result = await stack.check(checkCmd, wt);
   }
 
   if (rounds) {
@@ -630,18 +761,18 @@ Ask for changes with a comment starting \`/pr-daemon\`. Remove the \`${cfg.label
     const commits = await git.unpushed(wt, branch);
     const held = commits ? await pushWork(ctx, wt, branch, base) : { comment: "", note: "" };
     if (held.comment) await gh.comment(repo.name, n, held.comment);
-    const failing = `<details><summary>\`${repo.check}\`, still failing</summary>\n\n\`\`\`\n${result.output}\n\`\`\`\n</details>`;
+    const failing = `<details><summary>\`${checkCmd}\`, still failing</summary>\n\n\`\`\`\n${result.output}\n\`\`\`\n</details>`;
     if (result.ok) {
-      store.event(`\`${repo.check}\` passes after ${rounds} round(s); pushed ${commits} commit(s)`, job.id);
+      store.event(`\`${checkCmd}\` passes after ${rounds} round(s); pushed ${commits} commit(s)`, job.id);
       await gh.comment(repo.name, n, withPreview(ctx, branch, commits
-        ? `🟢 **pr-daemon** pushed ${commits} commit(s): \`${repo.check}\` passes now.\n\n${summary}`
-        : `🟢 **pr-daemon** gets \`${repo.check}\` passing with nothing to push — the failure it saw didn't reproduce.\n\n${summary}`));
+        ? `🟢 **pr-daemon** pushed ${commits} commit(s): \`${checkCmd}\` passes now.\n\n${summary}`
+        : `🟢 **pr-daemon** gets \`${checkCmd}\` passing with nothing to push — the failure it saw didn't reproduce.\n\n${summary}`));
     } else {
-      store.event(`\`${repo.check}\` is still failing after ${rounds} round(s); this one is the human's`, job.id, "error");
-      await gh.comment(repo.name, n, `> [!WARNING]\n> **pr-daemon** couldn't get \`${repo.check}\` green in ${rounds} round(s)` +
+      store.event(`\`${checkCmd}\` is still failing after ${rounds} round(s); this one is the human's`, job.id, "error");
+      await gh.comment(repo.name, n, `> [!WARNING]\n> **pr-daemon** couldn't get \`${checkCmd}\` green in ${rounds} round(s)` +
         `${commits ? `. It pushed ${commits} commit(s) on the way` : " and pushed nothing: its agent found no change it was sure of"}. ` +
         `**The rest is yours.** It is reviewing the PR anyway.\n\n${summary}\n\n${failing}`);
-      ctx.notice = { kind: "failed", level: "warn", title: `⚠️ ${repo.name} #${n}: \`${repo.check}\` is still red`,
+      ctx.notice = { kind: "failed", level: "warn", title: `⚠️ ${repo.name} #${n}: \`${checkCmd}\` is still red`,
         body: `${p.title} · pr-daemon gave it ${rounds} round(s) and is reviewing it anyway`, url: p.html_url };
     }
   }
@@ -669,7 +800,7 @@ async function bringUp(ctx: Ctx, o: { branch: string; wt: string; issue: number;
     // missing CLI, the stack kept answering locally and the public URL went 404).
     // `healthy: 0` and `error` are what say it failed; routesOf keeps the routes too.
     url: r.ok ? r.url || prev?.url || "" : prev?.url ?? "", healthy: r.ok ? 1 : 0, error: r.ok ? "" : r.error, ...routesOf(r),
-    networks: withNetworks(prev?.networks, r.networks), checked_at: Date.now(), stopped_at: null });
+    networks: withNetworks(prev?.networks, r.networks), checked_at: Date.now(), stopped_at: null, mode: "stack" });
   // In a container, before the agent is told the address: the names this stack
   // answers on have to resolve in here (hosts.ts). Does nothing on a host.
   await syncHosts(ctx.cfg(), store.stacks());
@@ -684,6 +815,7 @@ async function bringUp(ctx: Ctx, o: { branch: string; wt: string; issue: number;
  */
 function previewNote(ctx: Ctx, branch: string): string {
   const s = ctx.store.stack(ctx.repo.name, branch);
+  if (s?.mode === "ci") return `none: this PR is CI only (\`${modeLabel(ctx.cfg().label, "ci")}\`), so no stack runs for it. Judge it from the code, its tests and the CI results on the PR.`;
   if (!s || s.healthy !== 1) return "no stack is running for this branch, so judge it from the code alone.";
   return stackWhere(ctx.cfg(), branch, { ok: true, url: s.url, routes: stackRoutes(s), networks: [] });
 }
@@ -786,6 +918,7 @@ export async function review(ctx: Ctx): Promise<void> {
   const step = steps[i];
   if (!step) { store.event(`review step ${i + 1} is no longer in config.toml: the review chain ends here`, job.id, "warn"); return; }
   const { branch, wt, issue: n } = await prWorktree(ctx, p);
+  const checkCmd = checkFor(repo, isCiOnly(store, repo.name, branch));
   const outBranch = git.outDir(repo.name, branch);
   const out = join(outBranch, `review-${job.id}`);
   mkdirSync(out, { recursive: true });
@@ -795,7 +928,7 @@ export async function review(ctx: Ctx): Promise<void> {
   // soon after the push, which is itself worth telling the reviewer.
   const c = cfg.checks.watch ? await gh.checks(repo.name, p.head.sha).catch(() => null) : null;
   const full = stepPrompt(step, {
-    PR_NUMBER: job.number, REPO: repo.name, BRANCH: branch, OUT: out, STEP: step.name, CHECK_CMD: repo.check || "(none)",
+    PR_NUMBER: job.number, REPO: repo.name, BRANCH: branch, OUT: out, STEP: step.name, CHECK_CMD: checkCmd || "(none)",
     CHECKS: c ? `${c.state} (${c.summary})` : "not known", PREVIEW: previewNote(ctx, branch), REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
   }, earlierNote(chainRecords(store, key).filter((r) => r.step < i), outBranch));
   const log = agentLog({ ...job, branch })!;
@@ -807,13 +940,13 @@ export async function review(ctx: Ctx): Promise<void> {
 
   if (step.mode === "edit") {
     await git.commitLeftovers(wt);
-    let result = await stack.check(repo.check, wt);
+    let result = await stack.check(checkCmd, wt);
     if (!result.ok) {
-      store.event(`${step.name}: \`${repo.check}\` fails after its changes; one round to fix that`, job.id, "warn");
+      store.event(`${step.name}: \`${checkCmd}\` fails after its changes; one round to fix that`, job.id, "warn");
       summary = await agentStep(ctx, { ...o, resume: store.job(job.id)!.session_id || undefined,
-        prompt: `\`${repo.check}\` FAILS after your changes:\n\`\`\`\n${tail(result.output, 80)}\n\`\`\`\nFix what your change broke (not the check), or undo that change. Commit. Finish with the updated summary.` }) || summary;
+        prompt: `\`${checkCmd}\` FAILS after your changes:\n\`\`\`\n${tail(result.output, 80)}\n\`\`\`\nFix what your change broke (not the check), or undo that change. Commit. Finish with the updated summary.` }) || summary;
       await git.commitLeftovers(wt);
-      result = await stack.check(repo.check, wt);
+      result = await stack.check(checkCmd, wt);
     }
     writeFileSync(join(out, "summary.md"), summary);
     const commits = await git.unpushed(wt, branch);
@@ -822,13 +955,13 @@ export async function review(ctx: Ctx): Promise<void> {
       const kept = `pr-daemon/${step.name}-${job.id}`;
       await git.keepAttempt(wt, kept);
       await git.resetTo(wt, `origin/${branch}`);
-      store.event(`${step.name}: \`${repo.check}\` still fails, so its changes were dropped (kept on the local branch ${kept})`, job.id, "warn");
-      await gh.comment(repo.name, job.number, `✂️ **pr-daemon** dropped the changes of its \`${step.name}\` step: \`${repo.check}\` failed with them. Nothing was pushed.\n\n${summary}`);
+      store.event(`${step.name}: \`${checkCmd}\` still fails, so its changes were dropped (kept on the local branch ${kept})`, job.id, "warn");
+      await gh.comment(repo.name, job.number, `✂️ **pr-daemon** dropped the changes of its \`${step.name}\` step: \`${checkCmd}\` failed with them. Nothing was pushed.\n\n${summary}`);
       note = ` · ${step.name}: changes dropped, the check failed`;
     } else if (commits) {
       const held = await pushWork(ctx, wt, branch, p.base.ref);
       if (held.comment) await gh.comment(repo.name, job.number, held.comment);
-      await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🧹 **pr-daemon** \`${step.name}\` pushed ${commits} commit(s)${result.skipped ? "" : `; \`${repo.check}\` passes`}.\n\n${summary}`));
+      await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🧹 **pr-daemon** \`${step.name}\` pushed ${commits} commit(s)${result.skipped ? "" : `; \`${checkCmd}\` passes`}.\n\n${summary}`));
       note = ` · ${step.name}: pushed ${commits} commit(s)${held.note}`;
     } else {
       store.event(`${step.name} changed nothing`, job.id);
@@ -883,9 +1016,10 @@ export async function revise(ctx: Ctx): Promise<void> {
   const shotsDir = join(out, "screenshots");
   rmSync(shotsDir, { recursive: true, force: true });
   mkdirSync(shotsDir, { recursive: true });
-  const s = await stack.up(repo.up, wt, publicEnv(ctx.cfg(), branch));
-  const url = s.ok ? s.url : "";
-  store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url, pr: job.number, healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
+  const ci = isCiOnly(store, repo.name, branch);
+  const checkCmd = checkFor(repo, ci);
+  const s = ci ? null : await stack.up(repo.up, wt, publicEnv(ctx.cfg(), branch));
+  if (s) store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url: s.ok ? s.url : "", pr: job.number, healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
     networks: withNetworks(store.stack(repo.name, branch)?.networks, s.networks), checked_at: Date.now() });
   const builder = store.stack(repo.name, branch)?.builder_session || "";
 
@@ -893,8 +1027,8 @@ export async function revise(ctx: Ctx): Promise<void> {
   const talk = await gh.trustedDiscussion(repo.name, job.number, await gh.trustedAuthors(ctx.cfg().allowedUsers, ctx.repo), payload(job).commentId);
   if (talk.dropped) store.event(`left ${talk.dropped} PR comment(s) from people not in allowed_users out of the prompt`, job.id);
   const text = prompt("revise", {
-    PR_NUMBER: job.number, ISSUE_NUMBER: n, REPO: repo.name, BRANCH: branch, OUT: out, PREVIEW_URL: stackWhere(ctx.cfg(), branch, s),
-    FEEDBACK: payload(job).feedback ?? "", DISCUSSION: talk.text || "(none)", UP_CMD: repo.up, CHECK_CMD: repo.check || "(none)",
+    PR_NUMBER: job.number, ISSUE_NUMBER: n, REPO: repo.name, BRANCH: branch, OUT: out, STACK_NOTE: stackNoteFor(ctx, branch, s, out),
+    FEEDBACK: payload(job).feedback ?? "", DISCUSSION: talk.text || "(none)", UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)",
     REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo), FROM_REVIEW: payload(job).fromReview ? FROM_REVIEW : "",
   });
   const summary = await agentStep(ctx, job.session_id
@@ -904,15 +1038,15 @@ export async function revise(ctx: Ctx): Promise<void> {
   store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, builder_session: store.job(job.id)!.session_id });
 
   await git.commitLeftovers(wt);
-  const result = await stack.check(repo.check, wt);
+  const result = await stack.check(checkCmd, wt);
   const held = await pushWork(ctx, wt, branch, p.base.ref);
   if (held.comment) await gh.comment(repo.name, job.number, held.comment);
   const shots = await uploadShots(ctx, branch, out);
-  const checked = (result.skipped ? "" : result.ok ? " · check passes" : ` · \`${repo.check}\` fails`) + held.note;
+  const checked = (result.skipped ? "" : result.ok ? " · check passes" : ` · \`${checkCmd}\` fails`) + held.note;
   ctx.notice = payload(job).fromReview
     ? { kind: "ready", level: result.ok ? "ok" : "warn", title: `✅ PR ready: ${repo.name} #${job.number}`, body: `${p.title} · revised after review${checked}`, url: p.html_url }
     : { kind: "revised", level: result.ok ? "ok" : "warn", title: `🔁 Revised: ${repo.name} #${job.number}`, body: `${p.title}${checked}`, url: p.html_url };
-  await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🔁 **pr-daemon** revised this PR. ${result.ok ? "✅ checks pass" : `❌ \`${repo.check}\` fails:\n\`\`\`\n${result.output}\n\`\`\``}
+  await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🔁 **pr-daemon** revised this PR. ${result.ok ? "✅ checks pass" : `❌ \`${checkCmd}\` fails:\n\`\`\`\n${result.output}\n\`\`\``}
 
 ${summary}
 ${shots ? `\n### Updated screenshots\n\n${shots}` : ""}`));
@@ -1015,14 +1149,16 @@ export async function ci(ctx: Ctx): Promise<void> {
   if (c.state !== "failure") { store.event(`checks for ${sha.slice(0, 7)} are "${c.state}" now (${c.summary}); nothing to fix`, job.id); return; }
   const logs = await gh.failureLogs(repo.name, sha);
 
-  const s = await stack.up(repo.up, wt, publicEnv(cfg, branch));
-  store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url: s.ok ? s.url : "", pr: job.number,
+  const ci = isCiOnly(store, repo.name, branch);
+  const checkCmd = checkFor(repo, ci);
+  const s = ci ? null : await stack.up(repo.up, wt, publicEnv(cfg, branch));
+  if (s) store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url: s.ok ? s.url : "", pr: job.number,
     healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
     networks: withNetworks(store.stack(repo.name, branch)?.networks, s.networks), checked_at: Date.now() });
 
   const text = prompt("ci", {
     PR_NUMBER: job.number, ISSUE_NUMBER: n, REPO: repo.name, BRANCH: branch, OUT: out, SHA: sha,
-    PREVIEW_URL: stackWhere(cfg, branch, s), UP_CMD: repo.up, CHECK_CMD: repo.check || "(none)", WORKFLOWS: workflowsNote(repo),
+    STACK_NOTE: stackNoteFor(ctx, branch, s, out), UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)", WORKFLOWS: workflowsNote(repo),
     FAILING: c.failing.map((f) => `- **${f.name}**${f.note ? `: ${f.note}` : ""}${f.url ? ` (${f.url})` : ""}`).join("\n"),
     LOGS: logs || "(no logs available: these checks aren't GitHub Actions, so use their names, notes and links above)",
   });
@@ -1044,14 +1180,14 @@ export async function ci(ctx: Ctx): Promise<void> {
     ctx.notice = { kind: "ci", level: "warn", title: `🧪 CI still red: ${repo.name} #${job.number}`, body: `${c.summary} · the agent made no change`, url: p.html_url };
     return;
   }
-  const local = await stack.check(repo.check, wt);
+  const local = await stack.check(checkCmd, wt);
   const held = await pushWork(ctx, wt, branch, p.base.ref);
   if (held.comment) await gh.comment(repo.name, job.number, held.comment);
   const shots = await uploadShots(ctx, branch, out);
   ctx.notice = { kind: "ci", level: (local.ok || local.skipped) && !held.comment ? "ok" : "warn", title: `🧪 CI fix pushed: ${repo.name} #${job.number}`,
     body: `${p.title} · was failing: ${c.summary}${held.note}`, url: p.html_url };
   await gh.comment(repo.name, job.number, withPreview(ctx, branch, `🧪 **pr-daemon** pushed a fix for the failing checks (${c.summary}). GitHub will re-run them.
-${repo.check && !local.skipped ? `\nLocally, \`${repo.check}\` ${local.ok ? "passes ✅" : `still FAILS ❌:\n\`\`\`\n${local.output}\n\`\`\``}\n` : ""}
+${checkCmd && !local.skipped ? `\nLocally, \`${checkCmd}\` ${local.ok ? "passes ✅" : `still FAILS ❌:\n\`\`\`\n${local.output}\n\`\`\``}\n` : ""}
 ${summary}
 ${shots ? `\n### Updated screenshots\n\n${shots}` : ""}`));
 }
@@ -1083,6 +1219,8 @@ export async function merge(ctx: Ctx): Promise<void> {
   if (p.state !== "open") { store.event(`PR #${job.number} is closed; nothing to merge`, job.id); return; }
   const base = p.base.ref;
   const { branch, wt, issue: n } = await prWorktree(ctx, p);
+  const ciMerge = isCiOnly(store, repo.name, branch);
+  const checkCmd = checkFor(repo, ciMerge);
   store.update(job.id, { branch, pr: job.number });
   const out = git.outDir(repo.name, branch);
   mkdirSync(out, { recursive: true });
@@ -1187,7 +1325,7 @@ Changed your mind mid-way? \`git merge --abort\` puts the branch back. Or commen
     store.event(`${m.conflicts.length} conflict(s) merging ${base} into ${branch}: ${m.conflicts.map((c) => c.path).join(", ")}`.slice(0, 500), job.id, "warn");
     const text = prompt("merge", {
       PR_NUMBER: job.number, ISSUE_NUMBER: n, REPO: repo.name, BRANCH: branch, BASE: base, BASE_SHA: m.baseSha, MERGE_BASE: m.mergeBase, OUT: out,
-      CHECK_CMD: repo.check || "(none: build and test it the way the project's CLAUDE.md says)",
+      CHECK_CMD: checkCmd || "(none: build and test it the way the project's CLAUDE.md says)",
       CONFLICTS: m.conflicts.map((c) => `- \`${c.path}\`: ${c.kind}`).join("\n"), WORKFLOWS: workflowsNote(repo),
       BASE_LOG: (await git.baseLog(wt, m.mergeBase, m.baseSha, m.conflicts.map((c) => c.path))) || "(none found)",
     });
@@ -1211,16 +1349,19 @@ Changed your mind mid-way? \`git merge --abort\` puts the branch back. Or commen
   // 3. The stack and the check run on the merged code. A clean merge can still
   //    break the build (the base renamed something this branch uses), so a
   //    failing check gets the same fix rounds as a build, under the same caps.
-  const s = await stack.up(repo.up, wt, publicEnv(cfg, branch));
-  store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url: s.ok ? s.url || store.stack(repo.name, branch)?.url || "" : "", pr: job.number,
-    healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
-    networks: withNetworks(store.stack(repo.name, branch)?.networks, s.networks), checked_at: Date.now() });
-  let local = await stack.check(repo.check, wt);
+  //    A CI-only branch has no stack: its ci_check (if any) runs, and CI after the push.
+  if (!ciMerge) {
+    const s = await stack.up(repo.up, wt, publicEnv(cfg, branch));
+    store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, stopped_at: null, url: s.ok ? s.url || store.stack(repo.name, branch)?.url || "" : "", pr: job.number,
+      healthy: s.ok ? 1 : 0, error: s.ok ? "" : s.error, ...routesOf(s),
+      networks: withNetworks(store.stack(repo.name, branch)?.networks, s.networks), checked_at: Date.now() });
+  }
+  let local = await stack.check(checkCmd, wt);
   for (let round = 1; !local.ok && round < cfg.agent.maxAttempts; round++) {
     if (!cfg.merge.fix) break;
     if (!store.job(job.id)!.session_id && store.countAgentRuns(repo.name, "merge", job.number, job.id) >= cfg.merge.maxRounds) break;
-    store.event(`\`${repo.check}\` fails after merging ${base}; fix round ${round}`, job.id, "warn");
-    const fix = `pr-daemon merged \`${base}\` into \`${branch}\` (the merge commit is ${mergeCommit.slice(0, 7)}), and now \`${repo.check}\` FAILS:\n\n\`\`\`\n${local.output}\n\`\`\`\n\n` +
+    store.event(`\`${checkCmd}\` fails after merging ${base}; fix round ${round}`, job.id, "warn");
+    const fix = `pr-daemon merged \`${base}\` into \`${branch}\` (the merge commit is ${mergeCommit.slice(0, 7)}), and now \`${checkCmd}\` FAILS:\n\n\`\`\`\n${local.output}\n\`\`\`\n\n` +
       `Fix the cause: usually something this branch uses changed shape in ${base}. Don't undo the base's changes, weaken tests or touch .github/workflows/. ` +
       `Commit the fix on top (don't amend, reset or rebase; the merge commit stays). Do NOT push. ` +
       `${report || !m.clean ? `Then update ${reportFile}, keeping its CONFIDENCE and NEEDS_HUMAN lines at the end.` : `Then write ${reportFile}: what broke and what you changed, ending with the lines \`CONFIDENCE: high|low\` and \`NEEDS_HUMAN: none\` (or a bullet list).`} Finish with a two-line summary.`;
@@ -1229,9 +1370,9 @@ Changed your mind mid-way? \`git merge --abort\` puts the branch back. Or commen
     await git.commitLeftovers(wt);
     if (!(await git.isAncestor(wt, mergeCommit, "HEAD"))) await handOver("the agent rewrote the merge", ["the merge commit is no longer in the branch's history (reset, amend or rebase)"], { before, keep: true });
     report = existsSync(reportFile) ? readFileSync(reportFile, "utf8").trim() : report;
-    local = await stack.check(repo.check, wt);
+    local = await stack.check(checkCmd, wt);
   }
-  if (!local.ok) await handOver(`\`${repo.check}\` fails on the merged code`, [
+  if (!local.ok) await handOver(`\`${checkCmd}\` fails on the merged code`, [
     m.clean ? `the merge had no conflicts, but the merged code doesn't pass` : `the conflicts were resolved, but the merged code doesn't pass`,
     `it ends:\n\n\`\`\`\n${tail(local.output, 30)}\n\`\`\``], { before, keep: true, conflicts: m.conflicts });
 
@@ -1264,7 +1405,7 @@ Changed your mind mid-way? \`git merge --abort\` puts the branch back. Or commen
   const r = agentRan ? parseMergeReport(report) : null;
   const reasons = r ? reviewReasons(r, cautions, outside, local.skipped ? null : local.ok) : [];
   const commitUrl = `https://github.com/${repo.name}/commit/${mergeCommit}`;
-  const checkLine = local.skipped ? `No local check is configured; your CI runs on the push.` : `Locally, \`${repo.check}\` passes ✅. Your CI runs on the push.`;
+  const checkLine = local.skipped ? `No local check is configured; your CI runs on the push.` : `Locally, \`${checkCmd}\` passes ✅. Your CI runs on the push.`;
   const what = m.clean
     ? `merged \`${base}\` into this branch ([merge commit](${commitUrl})). There were no conflicts${agentRan ? `, but the merged code failed the check and the agent fixed it` : ""}.`
     : `merged \`${base}\` into this branch and resolved ${m.conflicts.length} conflict(s) ([merge commit](${commitUrl}), which GitHub shows as a combined diff).`;
@@ -1333,6 +1474,23 @@ export async function teardown(ctx: Ctx): Promise<void> {
   const wt = s?.worktree ?? git.findWorktree(repo.name, job.number);
   if (!wt) { store.event(`no stack for #${job.number}`, job.id); return; }
   const branch = s?.branch ?? wt.split("/").pop()!;
+  // The label was swapped to CI only: free what the stack holds, as Tear down
+  // does, but the row stays live in CI mode, so CI, merges and reviews go on.
+  if (s && payload(job).toCi) {
+    if (s.mode !== "ci") {
+      if (existsSync(wt)) {
+        const d = await stack.down(repo.down, wt);
+        if (!d.ok) store.event(`down failed (continuing): ${d.output}`, job.id, "warn");
+      }
+      await stack.removeNetworks(s.networks.split(" ").filter(Boolean));
+    }
+    ciRow(ctx, { branch, wt: s.worktree, issue: s.issue });
+    store.upsertStack({ repo: repo.name, branch, issue: s.issue, worktree: s.worktree, networks: "" });
+    store.event(`${branch} is CI only now (the \`${modeLabel(ctx.cfg().label, "ci")}\` label): its stack is down, and CI is its test`, job.id);
+    if (s.pr) await gh.comment(repo.name, s.pr, `🧭 **pr-daemon** stopped this PR's stack: it is CI only now (\`${modeLabel(ctx.cfg().label, "ci")}\`). ` +
+      `Agents keep working on it from the code and your CI. ${swapHelp(repo.name, s.pr, ctx.cfg().label, "ci", true)}`).catch(() => {});
+    return;
+  }
   if (s && !payload(job).deleteBranch) {
     if (existsSync(wt)) {
       const d = await stack.down(repo.down, wt);
@@ -1344,7 +1502,7 @@ export async function teardown(ctx: Ctx): Promise<void> {
     store.event(`stopped ${branch}: its row and worktree stay, Restart brings it back`, job.id);
     return;
   }
-  if (existsSync(wt)) {
+  if (existsSync(wt) && s?.mode !== "ci") {   // a CI-only branch never ran `up`
     const d = await stack.down(repo.down, wt);
     if (!d.ok) store.event(`down failed (continuing): ${d.output}`, job.id, "warn");
     await git.removeWorktree(repo.name, wt, branch);
@@ -1388,6 +1546,28 @@ export async function restart(ctx: Ctx): Promise<void> {
   const { store, job, repo } = ctx;
   const s = store.stackForIssue(repo.name, job.number);
   if (!s) { if (job.pr) await start(ctx, job.pr); return; }
+  // A CI-only branch has no stack to restart. The label swap to a stack is
+  // the one way to give it one; Restart on its own says how.
+  if (s.mode === "ci") {
+    if (!payload(job).toStack) {
+      throw new FailError(`${s.branch} is CI only, so there is no stack to restart. To give it one, swap its label` +
+        (s.pr ? `: gh pr edit ${s.pr} -R ${repo.name} --remove-label '${modeLabel(ctx.cfg().label, "ci")}' --add-label '${modeLabel(ctx.cfg().label, "stack")}'` : ` to \`${modeLabel(ctx.cfg().label, "stack")}\``));
+    }
+    // What comes up is GitHub's head, after the same trust check as any job on the PR.
+    const p = s.pr ? await gh.pr(repo.name, s.pr) : null;
+    if (p?.state === "open") {
+      await prWorktree(ctx, p);
+      await git.pullBranch(s.worktree, s.branch).catch((e: Error) => store.event(`couldn't fast-forward ${s.branch}: ${lastLine(e.message)}`, job.id, "warn"));
+    }
+    store.event(`${s.branch} gets a stack now (the \`${modeLabel(ctx.cfg().label, "stack")}\` label): \`${repo.up}\``, job.id);
+    const r = await bringUp(ctx, { branch: s.branch, wt: s.worktree, issue: s.issue, pr: s.pr ?? undefined });
+    const where = r.ok ? publicUrl(ctx.cfg(), s.branch) || r.url : "";
+    if (s.pr) await gh.comment(repo.name, s.pr, r.ok
+      ? `🧭 **pr-daemon** started a stack for this PR (\`${modeLabel(ctx.cfg().label, "stack")}\`). Preview: ${where || "_it printed no URL_"}`
+      : `🧭 **pr-daemon** tried to start a stack for this PR (\`${modeLabel(ctx.cfg().label, "stack")}\`), but \`${repo.up}\` failed: see the status page. The next /pr-daemon revise or Restart tries again.`).catch(() => {});
+    if (!r.ok) throw new Error(`up failed: ${lastLine(r.error)} (the stack row has the full output)`);
+    return;
+  }
   // A row whose worktree is gone can never come back: say so on the row
   // instead of finishing instantly and looking like nothing happened.
   if (!existsSync(s.worktree)) {
