@@ -179,10 +179,13 @@ const lastLine = (s: string) => s.trim().split("\n").filter((l) => l.trim()).pop
 /**
  * A PR comment reporting finished work, with the preview on its first line
  * (and again at the end of a long one), so the reviewer can go straight to it.
- * The public address when there is one, else the stack's local one.
+ * The public address when there is one, else the stack's local one. No link
+ * without a running stack (CI only, stopped, or `up` never gave a URL): the
+ * public name would only answer 404.
  */
 function withPreview(ctx: Ctx, branch: string, body: string): string {
-  const url = publicUrl(ctx.cfg(), branch) || ctx.store.stack(ctx.repo.name, branch)?.url;
+  const s = ctx.store.stack(ctx.repo.name, branch);
+  const url = s?.url && s.mode !== "ci" && !s.stopped_at ? publicUrl(ctx.cfg(), branch) || s.url : "";
   if (!url) return body;
   const line = `🔗 Preview: ${url}`;
   const text = `${line}\n\n${body.trim()}`;

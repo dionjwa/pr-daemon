@@ -13,7 +13,7 @@ import { MAX_RESULT, parseTranscript, skillsUsed } from "./transcript.ts";
 import { agentPids } from "./agent.ts";
 import * as stack from "./stack.ts";
 import { refsFor } from "./git.ts";
-import { hostsBlock, stackNames } from "./hosts.ts";
+import { hostsBlock, LOOPBACK_NAMES, stackNames } from "./hosts.ts";
 import { findPlugin, hasMarketplace, pluginHelp, pluginPlan } from "./plugins.ts";
 
 test("human amounts", () => {
@@ -676,7 +676,7 @@ test("the container's /etc/hosts block is rebuilt from the stacks, and leaves th
     // Torn down: no route, so no name.
     { repo: "org/repo", branch: "9-old", url: "http://localhost:5174", routes: null, stopped_at: 1 },
   ] as any;
-  const names = stackNames(cfg, stacks);
+  const names = stackNames(cfg, stacks).filter((n) => !LOOPBACK_NAMES.includes(n) || n === "local.auth.local.nhost.run");
   // "localhost" itself is never redirected: it is where the status page listens.
   assert.ok(!names.includes("localhost"));
   assert.deepEqual(names, ["42-thing--auth.previews.example.com", "42-thing.previews.example.com",
@@ -711,8 +711,18 @@ test("a name UNDER localhost is a host address, and the testing domain depends o
   // print their own address. Both are the host's, so both belong in the block.
   const cfg = parseConfig(`[preview]\ndomain = "pr-daemon.localhost"\ntls = "internal"\nhttps_port = 8443\n`);
   const stacks = [{ repo: "org/repo", branch: "4-x", url: "http://app.localhost:1234", routes: null, stopped_at: null }] as any;
-  assert.deepEqual(stackNames(cfg, stacks),
+  assert.deepEqual(stackNames(cfg, stacks).filter((n) => !LOOPBACK_NAMES.includes(n)),
     ["4-x.pr-daemon.localhost", "app.localhost", "pr-daemon.pr-daemon.localhost"]);
+});
+
+test("nhost's local names point at the host before any stack has recorded a route", () => {
+  // Public DNS sends local.<svc>.local.nhost.run to 127.0.0.1, which in a
+  // container is the container. A project's `up` needs them while it starts
+  // (superslides.io waits for Hasura, which is never a route), so they are
+  // there with no stacks at all.
+  const names = stackNames(parseConfig(""), []);
+  assert.ok(names.includes("local.hasura.local.nhost.run"));
+  assert.ok(names.includes("local.auth.local.nhost.run"));
 });
 
 test("with no preview domain, a containerised agent is told both addresses", () => {

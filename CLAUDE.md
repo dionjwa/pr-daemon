@@ -644,7 +644,11 @@ just container-restart        # rebuild and restart: how a code change is picked
     so `entrypoint.sh` chowns it before dropping privileges. Only `localhost`
     and `127.0.0.1` are kept out of the block — a name *under* localhost
     (`app.localhost`, and the whole `domain = "pr-daemon.localhost"` testing
-    mode) is a host address and has to be in it.
+    mode) is a host address and has to be in it. The nhost CLI's
+    `local.<svc>.local.nhost.run` names (public DNS: 127.0.0.1) are always in
+    it (`LOOPBACK_NAMES`): a project's `up` needs them **before** any route is
+    recorded, and some (Hasura) are never routes. Without them superslides'
+    `up` failed with "Hasura metadata: no answer" (PR #300).
   - **The local URL an agent is told is not the one a person opens,** so with
     no preview domain `stackWhere()` names both and says which belongs in the
     PR. Human-facing text (the PR body, the PR comments, the status page) uses

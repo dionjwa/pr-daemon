@@ -30,6 +30,17 @@ const BEGIN = "# >>> pr-daemon previews (rebuilt from the stacks table)";
 const END = "# <<< pr-daemon previews";
 
 /**
+ * Names that public DNS points at 127.0.0.1 for every machine, so in here they
+ * reach the container and never the host. The nhost CLI serves its local
+ * backend as `local.<service>.local.nhost.run`. A project's `up` uses these
+ * names while it starts, before any route is recorded (superslides.io's `up`
+ * waits for Hasura's metadata, and Hasura is never a route), so the names come
+ * from this list and not from the stacks table.
+ */
+export const LOOPBACK_NAMES = ["auth", "dashboard", "db", "functions", "graphql", "hasura", "mailhog", "storage"]
+  .map((svc) => `local.${svc}.local.nhost.run`);
+
+/**
  * Every name a running stack answers on, from this container's point of view:
  * the hostnames in its own URL and in its declared service routes, plus the
  * public preview hosts when a domain is set.
@@ -39,10 +50,11 @@ const END = "# <<< pr-daemon previews";
  * would break pr-daemon talking to itself. A *name under* localhost is a
  * different thing and belongs here — `app.localhost` is a stack on the host,
  * and `[preview] domain = "pr-daemon.localhost"` is the documented way to test
- * previews without a real domain. Pure: unit-tested.
+ * previews without a real domain. LOOPBACK_NAMES are always in it. Pure:
+ * unit-tested.
  */
 export function stackNames(cfg: Config, stacks: Stack[]): string[] {
-  const names = new Set<string>();
+  const names = new Set<string>(LOOPBACK_NAMES);
   const add = (url: string): void => {
     try {
       const h = new URL(url).hostname;
