@@ -73,7 +73,7 @@ and **http://localhost:7377/docs** draws the whole thing as state machines (see 
 | Watch your own CI run on the PR, as usual. | If a check fails, an agent fixes it and pushes, up to twice per PR. If it's still red after that, it says so on the PR and stops. |
 | Keep merging other work into `main`. | If the PR stops merging cleanly, it merges `main` in and an agent resolves the conflicts. It pushes only once your check passes, and marks anything uncertain **needs your review**. Risky conflicts are left for you, with a comment saying why. |
 | Say in the issue "do it the way `your-org/other-repo` does". | Reads that repository — any one you can read — from a read-only clone kept outside the branch. Nothing to configure. |
-| Want changes? Comment on the PR: `/pr-daemon make the button blue` (or start it with 😈 / 👿 instead). | Makes the changes, pushes, and comments with a summary and new screenshots. |
+| Want changes? Comment on the PR: `make the button blue`. On a PR pr-daemon works on, every comment from an allowed user is feedback. No prefix is needed. On any other PR, start the comment with `/pr-daemon` (or 😈 / 👿). | Makes the changes, pushes, and comments with a summary and new screenshots. |
 | Want the review again, on the code as it is now? Comment on the PR: `/pr-daemon steps`. | Runs every review step again, from the first. |
 | Have a PR already (yours or a teammate's in this repo)? Add the **`agent`** label to the **PR**. | Starts that branch's stack, comments with the preview link, runs your `check` and has an agent fix it until it passes, then reviews the PR. Everything below applies from then on. |
 | Merge (or close) the PR. | Stops the stack, removes the worktree, and deletes the branch on GitHub. |

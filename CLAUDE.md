@@ -41,9 +41,16 @@ get its stack and a review. One long-running process on the owner's machine
    resolving the conflicts; risky or uncertain ones go to a human. A PR
    that's idle and conflict-free but behind its base gets the same
    merge (`merge.catch_up`), so it stays ready to merge
-9. `/pr-daemon <feedback>` comments on the PR trigger further revisions (a
-   leading 😈, 👿, `:smiling_imp:`, `:imp:` or `:demon:` works too: `gh.parseCommand()`).
-   On an **issue** with no PR yet, the same comment runs `discuss`: an agent
+9. comments on the PR trigger further revisions. On a PR pr-daemon works on
+   (a stack row or the label) **any** comment from an allowed user counts
+   (`gh.commentFeedback()`); a plain comment from anyone else is skipped with
+   no job row. Elsewhere it needs `/pr-daemon <feedback>` (a leading 😈, 👿,
+   `:smiling_imp:`, `:imp:` or `:demon:` works too: `gh.parseCommand()`).
+   pr-daemon posts as the owner, who is allowed, so every comment it posts
+   goes through `gh.ts` and carries the hidden `gh.OURS` marker
+   (`withMark()`): without it, its own comments would trigger revisions in a
+   loop. Post nothing to GitHub without it.
+   On an **issue** (always a command) with no PR yet, it runs `discuss`: an agent
    reads the issue, the trusted conversation and the code (a detached
    checkout of the base, deleted after each run) and replies on the issue.
    It writes nothing. One Claude session per issue (kv

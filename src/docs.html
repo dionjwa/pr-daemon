@@ -189,7 +189,7 @@ stateDiagram-v2
   Steps --> Idle : the last step is done
   Idle --> Steps : a /pr-daemon steps comment
 
-  Idle --> Revising : a /pr-daemon comment
+  Idle --> Revising : a comment from an allowed user
   Revising --> Idle : pushed
 
   Idle --> Ci : your CI went red

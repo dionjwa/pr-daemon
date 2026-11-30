@@ -2,6 +2,7 @@
 // `gh auth git-credential`) use your own login, or the repo owner's token from
 // ~/.pr-daemon/gh-tokens/ when there is one (util.ts ghAuth() and asOwner():
 // cleanEnv() hands it to every child as GH_TOKEN).
+import { readFileSync } from "node:fs";
 import { ACTIONS_BOT } from "./config.ts";
 import { asViewer, ghAuth, must, run, tail } from "./util.ts";
 
@@ -87,6 +88,27 @@ export function parseCommand(body: string): string | null {
     return rest.trim();
   }
   return null;
+}
+
+/**
+ * Hidden in every comment pr-daemon posts. pr-daemon writes as the owner's own
+ * user, who is an allowed user, so without it a plain PR comment of its own
+ * would read as the owner asking for a revision, and loop.
+ */
+export const OURS = "<!-- pr-daemon -->";
+export const withMark = (body: string) => `${body.trimEnd()}\n\n${OURS}\n`;
+
+/**
+ * The feedback in a comment, or null when it asks for nothing. A command
+ * always counts; on a PR pr-daemon works on (`plainCounts`), so does any
+ * other comment that isn't one of pr-daemon's own. The caller checks the
+ * author. Pure.
+ */
+export function commentFeedback(body: string, plainCounts: boolean): string | null {
+  const cmd = parseCommand(body);
+  if (cmd !== null) return cmd;
+  if (!plainCounts || body.includes(OURS)) return null;
+  return body.trim() || null;
 }
 
 /** Everyone whose words are in an issue's or PR's title or body: the author, body editors, title renamers. */
@@ -183,7 +205,7 @@ export async function trustedDiscussion(repo: string, pr: number, trusted: strin
     ...reviews.filter((r) => r.body?.trim()).map((r) => ({ who: r.user?.login ?? "ghost", at: r.submitted_at, body: r.body })),
   ].sort((a, b) => a.at.localeCompare(b.at));
   const kept = all.filter((c) => isListed(trusted, c.who));
-  const text = kept.map((c) => `--- @${c.who}, ${c.at}\n${c.body.trim()}`).join("\n\n").slice(-30_000);
+  const text = kept.map((c) => `--- @${c.who}, ${c.at}\n${c.body.replace(OURS, "").trim()}`).join("\n\n").slice(-30_000);
   return { text, dropped: all.length - kept.length };
 }
 
@@ -420,7 +442,7 @@ export async function editPr(repo: string, n: number, o: { title: string; bodyFi
 
 /** Close a PR, saying why. */
 export async function closePr(repo: string, n: number, why: string): Promise<void> {
-  await must("gh", ["pr", "close", String(n), "-R", repo, "--comment", why]);
+  await must("gh", ["pr", "close", String(n), "-R", repo, "--comment", withMark(why)]);
 }
 
 /**
@@ -447,7 +469,7 @@ function commented(repo: string, n: number, url: string | undefined): void {
 }
 
 export async function comment(repo: string, n: number, body: string): Promise<void> {
-  const r = await run("gh", ["issue", "comment", String(n), "-R", repo, "--body-file", "-"], { input: body });
+  const r = await run("gh", ["issue", "comment", String(n), "-R", repo, "--body-file", "-"], { input: withMark(body) });
   // gh prints the new comment's URL (…#issuecomment-<id>).
   if (r.code === 0) commented(repo, n, r.stdout.match(/https:\/\/\S+#issuecomment-\d+/)?.[0]);
 }
@@ -469,7 +491,7 @@ export async function markComment(repo: string, id: number, mark: string): Promi
 export async function review(repo: string, n: number, bodyFile: string): Promise<void> {
   const r = await run("gh", ["pr", "review", String(n), "-R", repo, "--comment", "--body-file", bodyFile]);
   if (r.code !== 0) {
-    const c = await run("gh", ["pr", "comment", String(n), "-R", repo, "--body-file", bodyFile]);
+    const c = await run("gh", ["pr", "comment", String(n), "-R", repo, "--body-file", "-"], { input: withMark(readFileSync(bodyFile, "utf8")) });
     if (c.code === 0) commented(repo, n, c.stdout.match(/https:\/\/\S+#issuecomment-\d+/)?.[0]);
     return;
   }

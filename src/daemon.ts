@@ -432,19 +432,26 @@ export class Daemon {
       if (id) store.event(`queued ${kind} for ${repo}#${n} "${item.title}" (label by @${ev.actor})`, id);
     }
 
-    // 2. "/pr-daemon …" (or 😈/👿/:imp:/:smiling_imp:/:demon: …) comments:
-    //    on a PR → revise it; on an issue → discuss it (an agent replies on
-    //    the issue), or revise the PR pr-daemon already opened for it.
+    // 2. Comments. On a PR pr-daemon works on (a stack row, or the label),
+    //    any comment from an allowed user is feedback → revise it. Elsewhere
+    //    only "/pr-daemon …" (or 😈/👿/:imp:/:smiling_imp:/:demon: …) counts:
+    //    on another PR → revise it; on an issue → discuss it (an agent replies
+    //    on the issue), or revise the PR pr-daemon already opened for it.
+    //    pr-daemon's own comments carry gh.OURS, so they never count.
     const sinceKey = `comments-since:${repo}`;
     const since = store.get(sinceKey) ?? new Date(Date.now() - 10 * 60e3).toISOString(); // first run: don't replay history
     const startedAt = Date.now();
+    const ours = new Set(store.stacks().filter((x) => x.repo === repo && x.pr).map((x) => x.pr as number));
     for (const c of await gh.commentsSince(repo, since)) {
-      const feedback = gh.parseCommand(c.body);
+      const n = Number(c.issue_url.split("/").pop());
+      const onPr = c.html_url.includes("/pull/");
+      const command = gh.parseCommand(c.body) !== null;
+      // A plain comment from someone not allowed is just conversation: no row.
+      if (!command && !gh.isListed(allowed, c.user.login)) continue;
+      const feedback = gh.commentFeedback(c.body, onPr && (ours.has(n) || labeled.has(n)));
       if (feedback === null) continue;
       const key = `comment:${repo}:${c.id}`;
       if (store.hasTrigger(key)) continue;
-      const n = Number(c.issue_url.split("/").pop());
-      const onPr = c.html_url.includes("/pull/");
       // The issue's own PR, while it's open: the comment is feedback on that work.
       const built = onPr ? undefined : store.stackForIssue(repo, n);
       const pr = onPr ? n : built?.pr ?? null;
@@ -461,7 +468,7 @@ export class Daemon {
       } else if (pr) {
         const branch = (await gh.pr(repo, pr)).head.ref;
         const id = store.enqueue({ repo, kind: "revise", number: pr, branch, trigger_key: key, payload: { feedback, commentId: c.id } });
-        if (id) store.event(`queued revise for ${repo} PR #${pr} (${COMMAND} by @${c.user.login}${onPr ? "" : ` on issue #${n}`})`, id);
+        if (id) store.event(`queued revise for ${repo} PR #${pr} (${command ? COMMAND : "comment"} by @${c.user.login}${onPr ? "" : ` on issue #${n}`})`, id);
       } else {
         const id = store.enqueue({ repo, kind: "discuss", number: n, branch: discussBranch(n), trigger_key: key, payload: { feedback, commentId: c.id } });
         if (id) store.event(`queued discuss for ${repo}#${n} (${COMMAND} by @${c.user.login})`, id);

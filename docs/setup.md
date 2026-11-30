@@ -290,5 +290,5 @@ Then start a second branch's stack at the same time and confirm both answer.
 
 Then label an issue **{{LABEL}}** (or an existing pull request, to get its
 stack and a review instead of a build) and watch {{STATUS_URL}}. Ask for changes with
-a pull request comment starting `{{COMMAND}}` (or 😈, 👿, `:smiling_imp:`, `:imp:`, `:demon:`). A human merges; pr-daemon never
+a comment from an allowed user on the pull request (on a PR pr-daemon does not work on, start it with `{{COMMAND}}`, or 😈, 👿, `:smiling_imp:`, `:imp:`, `:demon:`). A human merges; pr-daemon never
 does.

@@ -8,7 +8,7 @@ import { DEFAULT_STEPS, DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, secretsFo
 import { buildDiscussion, issueForPr, missingSkills, refsNote, render, restart, reviewWantsRevise, section, skillsNote, workflowsNote, type Ctx } from "./pipeline.ts";
 import { AGENT_KINDS, openDb, PRIORITY, Store } from "./db.ts";
 import { gate, windowState } from "./budget.ts";
-import { graphqlLogin, isListed, isPullRequest, parseCommand, untrustedCommits, untrustedWriters } from "./gh.ts";
+import { commentFeedback, graphqlLogin, isListed, isPullRequest, parseCommand, withMark, untrustedCommits, untrustedWriters } from "./gh.ts";
 import { MAX_RESULT, parseTranscript, skillsUsed } from "./transcript.ts";
 import { agentPids } from "./agent.ts";
 import * as stack from "./stack.ts";
@@ -467,6 +467,15 @@ test("revision commands: /pr-daemon or a devil, as the first word", () => {
   assert.equal(parseCommand("/pr-daemonic x"), null);
   assert.equal(parseCommand(":impish: x"), null);
   assert.equal(parseCommand("looks good 😈"), null);
+});
+
+test("on a PR pr-daemon works on, any comment is feedback, except pr-daemon's own", () => {
+  assert.equal(commentFeedback("make it blue\n", true), "make it blue");
+  assert.equal(commentFeedback("make it blue", false), null);
+  assert.equal(commentFeedback("😈 make it blue", false), "make it blue");
+  assert.equal(commentFeedback("/pr-daemon steps", true), "steps");
+  assert.equal(commentFeedback(withMark("✅ **pr-daemon** pushed the changes"), true), null);
+  assert.equal(commentFeedback("   \n", true), null);
 });
 
 test("a closed issue or PR takes its notices with it", () => {
