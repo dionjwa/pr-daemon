@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asOwner, ghTokenFile, VIEWER, parseAmount, parseDuration, formatAmount, run, sleep, viaHost } from "./util.ts";
+import { asOwner, ghTokenFile, VIEWER, parseAmount, parseDuration, formatAmount, run, sh, sleep, step, viaHost, withSteps } from "./util.ts";
 import { DEFAULT_STEPS, DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, secretsFor, setTopLevel, stepPromptKind, stepsFor } from "./config.ts";
 import { buildDiscussion, issueForPr, missingSkills, refsNote, render, restart, reviewWantsRevise, section, skillsNote, workflowsNote, type Ctx } from "./pipeline.ts";
 import { AGENT_KINDS, openDb, PRIORITY, Store } from "./db.ts";
@@ -914,4 +914,15 @@ test("stack mode switch: to CI only stops the stack and keeps the row; Restart r
   assert.equal(s.mode, "stack");
   assert.equal(s.url, "http://new");
   assert.equal(readFileSync(join(wt, "log"), "utf8"), "down\nup\n", "up only: there was nothing to take down");
+});
+
+test("withSteps: step() names the step and sh() reports each output line", async () => {
+  const seen: string[] = [];
+  await withSteps({ step: (l) => seen.push(`step ${l}`), output: (l) => seen.push(`out ${l}`) }, async () => {
+    step("up");
+    await sh("printf 'a\\nb\\n'; echo c >&2", ".");
+  });
+  assert.deepEqual(seen.slice(0, 1), ["step up"]);
+  assert.deepEqual(seen.slice(1).sort(), ["out a", "out b", "out c"]);
+  step("outside a job does nothing");
 });

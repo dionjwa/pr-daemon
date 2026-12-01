@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { claudeEnv } from "./agent.ts";
 import { WORK_HOME } from "./config.ts";
-import { inContainer, must, run, sleep, slugify } from "./util.ts";
+import { inContainer, must, run, sleep, slugify, step } from "./util.ts";
 
 const key = (repo: string) => repo.replace("/", "__");
 export const repoDir = (repo: string) => join(WORK_HOME, "repos", key(repo));
@@ -76,6 +76,7 @@ export async function makeBranchName(n: number, title: string): Promise<string> 
 
 /** Find or create the worktree for an issue. */
 export async function ensureWorktree(repo: string, n: number, base: string, title = ""): Promise<{ branch: string; wt: string }> {
+  step("preparing the worktree");
   const dir = repoDir(repo);
   const existing = findWorktree(repo, n);
   if (existing) {
@@ -103,6 +104,7 @@ export async function ensureWorktree(repo: string, n: number, base: string, titl
  * and can look like anything (slashes included, hence the mkdir).
  */
 export async function ensureBranchWorktree(repo: string, branch: string): Promise<string> {
+  step("preparing the worktree");
   const wt = join(worktreeRoot(repo), branch);
   if (existsSync(join(wt, ".git"))) {
     await run("git", ["-C", wt, "pull", "-q", "--ff-only", "origin", branch]);
@@ -119,6 +121,7 @@ export async function ensureBranchWorktree(repo: string, branch: string): Promis
  * caller never runs old code thinking it's the latest.
  */
 export async function pullBranch(wt: string, branch: string): Promise<{ from: string; to: string }> {
+  step(`pulling ${branch} from GitHub`);
   const from = await git(wt, "rev-parse", "--short", "HEAD");
   await git(wt, "pull", "-q", "--ff-only", "origin", branch);
   return { from, to: await git(wt, "rev-parse", "--short", "HEAD") };
@@ -411,6 +414,7 @@ export class WorkflowRefused extends Error {}
 const TRANSIENT_PUSH = /fatal error in commit_refs|Internal Server Error|HTTP (500|502|503|504)|\b50[0234]\b.*(error|Gateway|Unavailable)/i;
 
 export async function push(wt: string, branch: string): Promise<void> {
+  step(`pushing ${branch}`);
   let r = await run("git", ["-C", wt, "push", "-q", "-u", "origin", branch]);
   // GitHub sometimes drops a good push on its side ("fatal error in
   // commit_refs", a 5xx): try again before calling it a failure.
@@ -522,6 +526,7 @@ export async function conflicts(wt: string): Promise<Conflict[]> {
  * the files) for an agent or a human to finish.
  */
 export async function startMerge(wt: string, base: string, branch: string): Promise<MergeStart> {
+  step(`merging ${base} into ${branch}`);
   await git(wt, "fetch", "-q", "origin", base);
   const baseSha = await git(wt, "rev-parse", `origin/${base}`);
   const mergeBase = await git(wt, "merge-base", "HEAD", baseSha);

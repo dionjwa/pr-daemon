@@ -175,6 +175,17 @@ export function asOwner<T>(repo: string, fn: () => T): T {
 }
 
 /**
+ * What a job is doing now, for the status page: `step()` names the step
+ * (running `up`, pulling, the agent…), and sh() reports each output line of
+ * the project's command. Set by the daemon around each job (`withSteps`);
+ * outside one (the CLI, tests) both do nothing.
+ */
+export interface StepSink { step(label: string): void; output(line: string): void }
+const steps = new AsyncLocalStorage<StepSink>();
+export function withSteps<T>(sink: StepSink, fn: () => T): T { return steps.run(sink, fn); }
+export function step(label: string): void { steps.getStore()?.step(label); }
+
+/**
  * The question "which GitHub user is pr-daemon?" — not a repo's owner. Only
  * that question may borrow any owner's token (see ghTokenFile); a gh call for
  * a repo that runs outside asOwner() must not quietly get another owner's
@@ -245,6 +256,8 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Own process group: background children (a preview stack) survive pr-daemon restarting. */
   detached?: boolean;
+  /** Each line of output (stdout and stderr) as it arrives. */
+  onLine?: (line: string) => void;
 }
 
 /** How long output may keep arriving after the process exits (or is killed) before we stop waiting for it. */
@@ -267,8 +280,15 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
     });
     let stdout = "", stderr = "", done = false, timedOut = false, exitCode: number | null = null;
     let grace: NodeJS.Timeout | undefined;
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+    const partial = { out: "", err: "" };
+    const lines = (k: "out" | "err", d: Buffer) => {
+      if (!opts.onLine) return;
+      const parts = (partial[k] + d).split(/\r?\n|\r/);
+      partial[k] = parts.pop() ?? "";
+      for (const l of parts) if (l.trim()) opts.onLine(l);
+    };
+    child.stdout.on("data", (d) => { stdout += d; lines("out", d); });
+    child.stderr.on("data", (d) => { stderr += d; lines("err", d); });
     const finish = (code: number | null, note = "") => {
       if (done) return;
       done = true;
@@ -300,7 +320,8 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
 
 /** Run a shell command line (a project's up/down/check) in a directory. */
 export function sh(line: string, cwd: string, o: { timeoutMs?: number; detached?: boolean; env?: Record<string, string> } = {}): Promise<RunResult> {
-  return run("bash", ["-lc", line], { cwd, timeoutMs: o.timeoutMs, detached: o.detached, env: cleanEnv(o.env) });
+  const sink = steps.getStore();
+  return run("bash", ["-lc", line], { cwd, timeoutMs: o.timeoutMs, detached: o.detached, env: cleanEnv(o.env), onLine: sink && ((l) => sink.output(l)) });
 }
 
 /** Like run() but throws with stderr on failure and returns trimmed stdout. */

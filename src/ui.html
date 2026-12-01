@@ -70,6 +70,7 @@
   .foot { padding: 8px 16px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12px; }
   .actions { white-space: nowrap; text-align: right; } .actions button { margin-left: 4px; padding: 3px 9px; }
   .reason { color: var(--ink-2); font-size: 12px; max-width: 420px; }
+  .step .mono-sm { font: 11px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* The whole of a failed `up`, which can be thousands of lines. column-reverse
      keeps it scrolled to the END (where the failure is), even across re-renders. */
   .stack-error { margin-top: 4px; max-width: 520px; max-height: 220px; overflow: auto; display: flex; flex-direction: column-reverse; background: var(--bg); border-radius: 6px; }
@@ -358,6 +359,7 @@ name = "your-org/website"</pre>`);
         <td><span class="badge s-${j.state}">${j.state}</span></td>
         <td>${esc(kindLabel)}${AGENT_KINDS.includes(j.kind) ? "" : `<div class="muted" style="font-size:11px">no agent, no tokens</div>`}</td>
         <td>${link(j.repo, j.number, isPr)}${j.pr && j.kind === "build" ? ` → ${link(j.repo, j.pr, true)}` : ""}
+          ${j.step ? `<div class="reason step">▸ ${esc(j.step.label)} · ${dur(Date.now() - j.step.since)}${j.step.last ? `<div class="muted mono-sm">${esc(j.step.last)}</div>` : ""}</div>` : ""}
           ${j.reason ? `<div class="reason">${esc(j.reason)}${j.resume_after ? ` · resumes in ${until(j.resume_after)}` : ""}${copyBtn(`${j.repo} #${j.number} ${j.kind} (job ${j.id}): ${j.reason}`)}</div>` : ""}</td>
         <td class="hide-sm small">${esc(j.branch)}</td>
         <td class="small">${j.tokens ? esc(j.tokensText) : "—"}${j.cost ? `<div class="muted">≈$${j.cost.toFixed(2)} list</div>` : ""}</td>
@@ -367,7 +369,7 @@ name = "your-org/website"</pre>`);
       // Agent jobs get the transcript (a node kept across renders, see tx below); stack chores have none.
       const detail = !open.has(j.id) ? "" : AGENT_KINDS.includes(j.kind)
         ? `<tr><td colspan="7" style="padding:0"><div data-tx="${j.id}"></div>${where ? `<div class="tx-foot">${where}</div>` : ""}</td></tr>`
-        : `<tr><td colspan="7" style="padding:0"><pre class="activity">No agent runs in this job.${where ? `\n\n${where}` : ""}</pre></td></tr>`;
+        : `<tr><td colspan="7" style="padding:0"><pre class="activity">${j.activity.length ? esc(j.activity.join("\n")) : "No agent runs in this job."}${where ? `\n\n${where}` : ""}</pre></td></tr>`;
       return row + detail;
     }).join("")}</tbody></table>` : `<div class="empty">Nothing yet. Label an issue <span class="badge">${esc(S.label)}</span> to build it, or a PR to have it reviewed.</div>`;
 

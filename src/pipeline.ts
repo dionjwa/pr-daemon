@@ -16,7 +16,7 @@ import { syncHosts } from "./hosts.ts";
 import { publicEnv, publicUrl, serviceUrl, stackRoutes } from "./proxy.ts";
 import * as stack from "./stack.ts";
 import { skillsUsed } from "./transcript.ts";
-import { LOCAL_HOST, tail, unnotify, viaHost } from "./util.ts";
+import { LOCAL_HOST, step, tail, unnotify, viaHost } from "./util.ts";
 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
 const REF_CMD = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "pr-daemon");
@@ -117,6 +117,7 @@ async function prWorktree(ctx: Ctx, p: gh.PR): Promise<{ branch: string; wt: str
  */
 async function trustCode(ctx: Ctx, pr: number): Promise<void> {
   const repo = ctx.repo.name;
+  step("checking who wrote the PR's commits");
   const bad = gh.untrustedCommits(await gh.prCommits(repo, pr), await gh.trustedAuthors(ctx.cfg().allowedUsers, ctx.repo));
   if (!bad.length) return;
   const why = gh.untrustedCode(bad);
@@ -427,6 +428,7 @@ export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resu
   for (let attempt = 1; ; attempt++) {
     if (ctx.halted) throw new Error("pr-daemon is shutting down");
     let stop: Stop | null = null;
+    step(attempt === 1 ? "the agent is working (open the job for its transcript)" : `the agent is working, attempt ${attempt}`);
     const run = startAgent({
       cwd: ctx.current_wt ?? ".", prompt: promptText, logFile: o.log, resume,
       // An agent that runs `up` itself (the stack broke mid-build) must start it

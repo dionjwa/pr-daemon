@@ -18,7 +18,7 @@ import { paths, setupDoc } from "./setup.ts";
 import * as stack from "./stack.ts";
 import { agentPids } from "./agent.ts";
 import { parseTranscript, type Entry } from "./transcript.ts";
-import { asOwner, CONFIG_HOME, CREDENTIALS_HOME, formatAmount, formatDuration, ghAuth, inContainer, loginName, notifier, notify, unnotify, WORK_HOME } from "./util.ts";
+import { asOwner, withSteps, CONFIG_HOME, CREDENTIALS_HOME, formatAmount, formatDuration, ghAuth, inContainer, loginName, notifier, notify, unnotify, WORK_HOME } from "./util.ts";
 
 const MAX_HOUSEKEEPING = 2;      // teardown/restart jobs at once (no agent, no tokens)
 /** The kinds the `agent` label itself starts, and that removing it cancels: one per issue (build) or PR (adopt). */
@@ -37,6 +37,8 @@ export class Daemon {
   proxy: Proxy;
   running = new Map<number, Ctx>();
   activity = new Map<number, string[]>();
+  /** Each running job's current step: what it is doing, since when, and its command's last output line. */
+  steps = new Map<number, { label: string; since: number; last: string }>();
   lastPollAt = 0;
   lastPollError = "";
   nextPollAt = 0;
@@ -845,11 +847,21 @@ export class Daemon {
       statusUrl: this.statusUrl(job.id),
       activity: (l) => { lines.push(`${new Date().toISOString().slice(11, 19)} ${l}`); if (lines.length > 200) lines.shift(); },
     };
+    const log = ctx.activity;
+    const sink = {
+      step: (label: string) => { this.steps.set(job.id, { label, since: Date.now(), last: "" }); log(`▸ ${label}`); },
+      output: (line: string) => {
+        const st = this.steps.get(job.id);
+        const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
+        if (st) st.last = clean.slice(0, 300);
+        log(clean.slice(0, 500));
+      },
+    };
     this.running.set(job.id, ctx);
     this.store.event(`started ${job.kind} ${job.repo}#${job.number}`, job.id);
 
     // The repo owner's GitHub token for everything the job (and its error handling) starts.
-    const done = asOwner(job.repo, () => JOBS[job.kind](ctx)
+    const done = asOwner(job.repo, () => withSteps(sink, () => JOBS[job.kind](ctx))
       .then(async () => {
         this.store.update(job.id, { state: "done", finished_at: Date.now() });
         // A review/revise that was paused set the issue to agent:paused; put it back.
@@ -894,7 +906,7 @@ export class Daemon {
           }
         }
       })
-      .finally(() => { this.running.delete(job.id); this.inflight.delete(job.id); this.tick(); }));
+      .finally(() => { this.running.delete(job.id); this.inflight.delete(job.id); this.steps.delete(job.id); this.tick(); }));
     this.inflight.set(job.id, done);
     return done;
   }
@@ -1056,6 +1068,7 @@ export class Daemon {
         tokensText: formatAmount(j.tokens),
         issueTokensText: j.kind === "build" ? formatAmount(issueUsed(this.store, this.cfg, j.repo, j.number)) : undefined,
         activity: this.activity.get(j.id)?.slice(-40) ?? [],
+        step: j.state === "running" ? this.steps.get(j.id) ?? null : null,
         out: j.branch ? git.outDir(j.repo, j.branch) : "",
         worktree: j.branch ? join(git.worktreeRoot(j.repo), j.branch) : "",
       })),
