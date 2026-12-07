@@ -42,6 +42,7 @@ export interface Ctx {
   /** pr-daemon is shutting down: start no more agent runs (the job resumes on the next start). */
   halted?: boolean;
   activity: (line: string) => void;
+  /** The status page at this job, for a comment: the public page when it is online, else localhost plus "(on the pr-daemon machine)". */
   statusUrl: string;
   /** The worktree the agent runs in (set by each job once it has one). */
   current_wt?: string;
@@ -522,7 +523,7 @@ export async function build(ctx: Ctx): Promise<void> {
   mkdirSync(join(out, "screenshots"), { recursive: true });
 
   await gh.setStatus(repo.name, n, cfg.label, "working");
-  if (!resuming) await gh.comment(repo.name, n, `🛠️ **pr-daemon** is on it.\n- branch: \`${branch}\`\n- status: ${ctx.statusUrl} (on the pr-daemon machine)`);
+  if (!resuming) await gh.comment(repo.name, n, `🛠️ **pr-daemon** is on it.\n- branch: \`${branch}\`\n- status: ${ctx.statusUrl}`);
 
   // A whole stack, or CI only: decided once, before anything starts.
   const ci = (await decideMode(ctx, { n, isPr: false, wt, out, where: `\`${base}\` (the branch \`${branch}\` starts from it)`,
@@ -731,7 +732,7 @@ export async function adopt(ctx: Ctx): Promise<void> {
 - preview: ${ci ? `none: CI only (\`${modeLabel(cfg.label, "ci")}\`)` : s.ok ? publicUrl(cfg, branch) || s.url || "started, but it printed no URL" : `\`${repo.up}\` failed — see the status page`}
 - branch: \`${branch}\` (yours — pr-daemon won't delete it or close this PR)
 - next: ${checkCmd ? `\`${checkCmd}\`, fixing it if it fails, then a review` : ci ? "a review, while your CI runs (pr-daemon fixes it if it goes red)" : "a review"}
-- status: ${ctx.statusUrl} (on the pr-daemon machine)
+- status: ${ctx.statusUrl}
 
 Ask for changes with a comment starting \`/pr-daemon\`. Remove the \`${cfg.label}\` label to stop and shut the preview down.`);
   }

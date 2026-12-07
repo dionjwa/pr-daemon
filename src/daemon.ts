@@ -13,7 +13,7 @@ import { syncHosts } from "./hosts.ts";
 import { catchUpBlocker } from "./merge.ts";
 import { pluginHelp, syncPlugins } from "./plugins.ts";
 import { agentLog, CancelError, discussBranch, FailError, issueForPr, PauseError, JOBS, startChain, type Ctx } from "./pipeline.ts";
-import { Proxy, publicUrl, serviceUrl, stackRoutes, STOP_WAIT_MS } from "./proxy.ts";
+import { Proxy, pageUrl, publicUrl, serviceUrl, stackRoutes, STOP_WAIT_MS } from "./proxy.ts";
 import { paths, setupDoc } from "./setup.ts";
 import * as stack from "./stack.ts";
 import { agentPids } from "./agent.ts";
@@ -114,7 +114,10 @@ export class Daemon {
     notify(n.title, n.body, n.url);
   }
 
-  statusUrl(jobId?: number): string { return `http://localhost:${this.cfg.port}/${jobId ? `#job-${jobId}` : ""}`; }
+  /** The status page (at one job), on its public address when it is online, else on this machine's. */
+  statusUrl(jobId?: number): string { return `${pageUrl(this.cfg) || `http://localhost:${this.cfg.port}`}/${jobId ? `#job-${jobId}` : ""}`; }
+  /** statusUrl() for a PR/issue comment: a local address says where it works. */
+  statusLink(jobId?: number): string { return this.statusUrl(jobId) + (pageUrl(this.cfg) ? "" : " (on the pr-daemon machine)"); }
 
   start(): void {
     this.stopOrphans();
@@ -844,7 +847,7 @@ export class Daemon {
     this.activity.set(job.id, lines);
     const ctx: Ctx = {
       store: this.store, cfg: () => this.cfg, repo, job: this.store.job(job.id)!, current: null, cancelled: false,
-      statusUrl: this.statusUrl(job.id),
+      statusUrl: this.statusLink(job.id),
       activity: (l) => { lines.push(`${new Date().toISOString().slice(11, 19)} ${l}`); if (lines.length > 200) lines.shift(); },
     };
     const log = ctx.activity;
@@ -879,7 +882,7 @@ export class Daemon {
         }
         if (e instanceof PauseError) {
           this.store.update(job.id, { state: "paused", reason: e.message, resume_after: e.retryAt });
-          const when = e.retryAt ? `It resumes on its own in about ${formatDuration(e.retryAt - Date.now())}.` : `Press Resume on the status page when you're ready: ${this.statusUrl(job.id)}`;
+          const when = e.retryAt ? `It resumes on its own in about ${formatDuration(e.retryAt - Date.now())}.` : `Press Resume on the status page when you're ready: ${this.statusLink(job.id)}`;
           this.store.event(`paused: ${e.message}`, job.id, "warn");
           // A discussion has no status label of its own: the issue may not be labelled at all.
           if (job.kind !== "discuss") await gh.setStatus(job.repo, this.issueOf(job), this.cfg.label, "paused").catch(() => {});
@@ -902,7 +905,7 @@ export class Daemon {
             this.attention({ repo: job.repo, number: job.number, job_id: job.id, kind: "failed", level: "bad",
               title: `❌ Failed: ${job.repo} #${job.number} ${job.kind}`, body: e.message.slice(0, 200), url: this.statusUrl(job.id) });
             if (TRIGGERED.includes(job.kind)) await gh.setStatus(job.repo, job.number, this.cfg.label, "failed").catch(() => {});
-            await gh.comment(job.repo, job.number, `❌ **pr-daemon** hit an error: \`${e.message.slice(0, 300)}\`\n\nDetails: ${this.statusUrl(job.id)} (on the pr-daemon machine). Retry from there, or ${job.kind === "discuss" ? `comment \`${COMMAND} …\` again` : `remove and re-add the \`${this.cfg.label}\` label`}.`);
+            await gh.comment(job.repo, job.number, `❌ **pr-daemon** hit an error: \`${e.message.slice(0, 300)}\`\n\nDetails: ${this.statusLink(job.id)}. Retry from there, or ${job.kind === "discuss" ? `comment \`${COMMAND} …\` again` : `remove and re-add the \`${this.cfg.label}\` label`}.`);
           }
         }
       })

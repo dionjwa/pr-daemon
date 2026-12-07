@@ -98,6 +98,11 @@ function origin(cfg: Config, label: string): string {
   return `${scheme}://${label}.${p.domain}${standard ? "" : `:${port}`}`;
 }
 
+/** The status page's public address (https://pr-daemon.<domain>), or "" when it isn't online (no domain, or no login set). */
+export function pageUrl(cfg: Config): string {
+  return cfg.preview.pageUser && cfg.preview.pagePasswordHash ? origin(cfg, CHECK_LABEL) : "";
+}
+
 /** The public URL for a branch, or "" when no domain is configured. */
 export function publicUrl(cfg: Config, branch: string): string {
   return origin(cfg, hostLabel(branch));

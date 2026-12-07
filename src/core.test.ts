@@ -111,7 +111,7 @@ test("budget window, per-issue cap, and when it frees up", () => {
   assert.equal(!g2.ok && g2.needsHuman, false);
 });
 
-import { adminAddress, caddyConfig, CADDY_LOG, CHECK_BODY, CHECK_PATH, hostLabel, publicEnv, publicUrl, serviceUrl } from "./proxy.ts";
+import { adminAddress, caddyConfig, CADDY_LOG, CHECK_BODY, CHECK_PATH, hostLabel, pageUrl, publicEnv, publicUrl, serviceUrl } from "./proxy.ts";
 import { parseUp, poolHint, stackState } from "./stack.ts";
 import { stackWhere, withNetworks } from "./pipeline.ts";
 import type { Stack } from "./db.ts";
@@ -148,6 +148,10 @@ test("public URLs", () => {
   assert.equal(publicUrl(parseConfig(`[preview]\ndomain = "p.test"\ntls = "off"`), "1-a"), "http://1-a.p.test");
   assert.equal(publicUrl(parseConfig(`[preview]\ndomain = "p.test"\nproxy = "off"`), "1-a"), "");
   assert.equal(publicUrl(parseConfig(DEFAULT_TOML), "1-a"), "");
+  // The status page is public only with its login set.
+  assert.equal(pageUrl(on), "");
+  const hash = "$2a$14$" + "x".repeat(53);
+  assert.equal(pageUrl(parseConfig(`[preview]\ndomain = "p.test"\npage_user = "me"\npage_password_hash = "${hash}"`)), "https://pr-daemon.p.test");
   assert.equal(serviceUrl(on, "94-my-new-feature", "auth"), "https://94-my-new-feature--auth.preview.example.com");
   assert.equal(serviceUrl(parseConfig(`[preview]\ndomain = "p.test"\nhttps_port = 8443`), "1-a", "db"), "https://1-a--db.p.test:8443");
   assert.ok(new URL(serviceUrl(on, "9-" + "x".repeat(80), "abcdefghijkl")).hostname.split(".")[0].length <= 63);
