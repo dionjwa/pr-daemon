@@ -573,6 +573,18 @@ http://localhost:7377. It's only reachable from your own machine.
   needed for notifications on this machine and can send a test one. Beside
   the config editor, a checkbox for each kind of notice turns it off or on
   (saved in the config file as `notify_on`).
+- **Terminal** (`/terminal`, linked in the top bar): shells on this machine
+  (in the container, when it runs in one), in the browser. It has its own
+  password: run `just terminal-password`. It asks for the password (at least
+  12 characters), stores only its hash in `docker/.env` and restarts the
+  container. Without it the terminal is off. **New terminal** opens one in its own window; open as many
+  as you like. Every terminal is on the **host**, never in the container: set
+  `PR_DAEMON_TERMINAL_SSH=<you>@host.docker.internal` in `docker/.env` (and
+  turn on the host's SSH server: macOS **Remote Login**). Each one is `ssh`,
+  and asks for that account's password. No key is stored, so nothing else in
+  the container can use it. Without it the terminal is off. Close a window and come back: it is the same shell, with its
+  screen and scrollback. A terminal ends when its shell exits, when you press
+  **End**, or when pr-daemon restarts (which also logs you out).
 - **Token budget** (one row at the very top): tokens used in the current
   window, the limit, and when it frees up.
 - **Who** and **how to use** are on the **Setup** tab: the GitHub user

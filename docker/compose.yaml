@@ -47,6 +47,14 @@ services:
       # noreply address when these are empty.
       PR_DAEMON_GIT_NAME: ${PR_DAEMON_GIT_NAME:-}
       PR_DAEMON_GIT_EMAIL: ${PR_DAEMON_GIT_EMAIL:-}
+      # The web terminal's password hash (/terminal), from `just
+      # terminal-password`: never the password itself. Empty: the terminal is
+      # off. pr-daemon removes it from its environment at start, so no shell,
+      # agent or stack inherits it.
+      PR_DAEMON_TERMINAL_PASSWORD_HASH: ${PR_DAEMON_TERMINAL_PASSWORD_HASH:-}
+      # you@host.docker.internal: /terminal opens ssh sessions on the host
+      # (it asks for the password; no key is stored). Empty: the terminal is off.
+      PR_DAEMON_TERMINAL_SSH: ${PR_DAEMON_TERMINAL_SSH:-}
       TZ: ${TZ:-UTC}
 
     volumes:

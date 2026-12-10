@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminals</title>
+<style>
+  :root { --bg: #1e1e1e; --fg: #ddd; --muted: #999; --line: #333; --accent: #4a9eff; --danger: #e06060; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 18px; margin: 0 0 16px; display: flex; gap: 12px; align-items: center; }
+  h1 .grow { flex: 1; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+  button { font: inherit; color: var(--fg); background: #2d2d2d; border: 1px solid #444; border-radius: 4px; padding: 5px 12px; cursor: pointer; }
+  button:hover { background: #383838; }
+  button.primary { background: #1f5fae; border-color: #2a6fc4; }
+  button.danger.armed { background: #7a2525; border-color: var(--danger); }
+  input { font: inherit; color: var(--fg); background: #111; border: 1px solid #444; border-radius: 4px; padding: 6px 8px; width: 260px; max-width: 100%; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: normal; font-size: 12px; }
+  td.act { text-align: right; white-space: nowrap; }
+  .err { color: var(--danger); margin-top: 8px; min-height: 1.4em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Terminals <span class="grow"></span><a href="/" class="muted small">status page</a><button id="logout" hidden>Log out</button></h1>
+
+  <p id="off" class="err" hidden></p>
+
+  <form id="login" hidden>
+    <p class="muted">The terminal has its own password (set with <code>just terminal-password</code>).</p>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+    <button class="primary">Log in</button>
+    <div id="login-err" class="err"></div>
+  </form>
+
+  <section id="list" hidden>
+    <p class="muted">Each terminal is a shell on the host. Close its window and it keeps running; open it again to pick it up.
+      It ends when its shell exits, when you press End, or when pr-daemon restarts.</p>
+    <button class="primary" id="new">New terminal</button>
+    <p id="where" class="muted small"></p>
+    <table>
+      <thead><tr><th>Terminal</th><th>Title</th><th>Started</th><th>Windows</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="none" class="muted">No terminals running.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const H = { "content-type": "application/json", "x-pr-daemon": "1" };
+let sessions = [];
+
+let host = "";
+const open = (id) => window.open(`/terminal/${encodeURIComponent(id)}`, `pr-daemon-terminal-${id}`);
+
+function ago(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${(s / 3600).toFixed(1)}h ago`;
+}
+
+function td(text) { const c = document.createElement("td"); c.textContent = text; return c; }
+
+function render() {
+  const body = $("rows");
+  body.replaceChildren(...sessions.map((s) => {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    const a = document.createElement("a");
+    a.href = `/terminal/${encodeURIComponent(s.id)}`;
+    a.textContent = s.id;
+    a.onclick = (e) => { e.preventDefault(); open(s.id); };
+    name.append(a);
+    const act = document.createElement("td");
+    act.className = "act";
+    const end = document.createElement("button");
+    end.className = "danger";
+    end.textContent = "End";
+    end.title = "Ends the shell and everything running in it";
+    // Click twice to confirm (no dialogs on these pages).
+    end.onclick = async () => {
+      if (!end.classList.contains("armed")) {
+        end.classList.add("armed"); end.textContent = "Click again to end";
+        setTimeout(() => { end.classList.remove("armed"); end.textContent = "End"; }, 3000);
+        return;
+      }
+      await fetch(`/terminal/api/sessions/${encodeURIComponent(s.id)}/end`, { method: "POST", headers: H });
+      setTimeout(refresh, 300);
+    };
+    act.append(end);
+    tr.append(name, td(s.title || "—"), td(ago(s.started)), td(String(s.viewers)), act);
+    return tr;
+  }));
+  $("none").hidden = sessions.length > 0;
+}
+
+async function refresh() {
+  let st;
+  try { st = await (await fetch("/terminal/api/state")).json(); } catch { return; }
+  $("off").hidden = !st.off; $("off").textContent = st.off ? `${st.off}.` : "";
+  $("login").hidden = Boolean(st.off) || st.authed;
+  $("list").hidden = !st.authed;
+  $("logout").hidden = !st.authed;
+  if (!st.authed && !st.off) $("pw").focus();
+  host = st.host || "";
+  $("where").textContent = host
+    ? `Each terminal is ssh to ${host}: it asks for that account's password when it starts. No key is kept here, so nothing else running here can log in to the host.`
+    : "";
+  sessions = st.sessions;
+  render();
+}
+
+$("login").onsubmit = async (e) => {
+  e.preventDefault();
+  $("login-err").textContent = "";
+  const r = await fetch("/terminal/api/login", { method: "POST", headers: H, body: JSON.stringify({ password: $("pw").value }) });
+  $("pw").value = "";
+  if (!r.ok) { $("login-err").textContent = (await r.json().catch(() => ({}))).error || `Error ${r.status}`; return; }
+  const next = new URLSearchParams(location.search).get("next") || "";
+  if (/^\/terminal\/[a-z0-9][a-z0-9-]{0,31}$/.test(next)) location.href = next;
+  else { history.replaceState(null, "", "/terminal"); refresh(); }
+};
+
+$("logout").onclick = async () => {
+  await fetch("/terminal/api/logout", { method: "POST", headers: H });
+  refresh();
+};
+
+$("new").onclick = () => {
+  const used = new Set(sessions.map((s) => s.id));
+  let n = 1;
+  while (used.has(String(n))) n++;
+  open(String(n));
+  sessions = [...sessions, { id: String(n), title: "", started: Date.now(), viewers: 1 }];
+  render();
+  setTimeout(refresh, 800);
+};
+
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+</script>
+</body>
+</html>

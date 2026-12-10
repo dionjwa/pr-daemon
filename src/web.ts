@@ -8,7 +8,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TOML } from "./config.ts";
 import type { Daemon } from "./daemon.ts";
-import { inContainer } from "./util.ts";
+import { pageUrl } from "./proxy.ts";
+import { createTerminal } from "./terminal/server.ts";
+import { cleanEnv, inContainer, WORK_HOME } from "./util.ts";
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PAGE = join(HERE, "ui.html");
@@ -27,10 +31,29 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 }
 
 export function serve(d: Daemon): void {
+  // Shells in the browser: a separate app (src/terminal/) with its own
+  // password. A browser lets any site open a WebSocket to localhost without a
+  // preflight, so its Origin must be one of our own pages: this port on
+  // loopback, or the public status page behind Caddy's login.
+  const terminal = createTerminal({
+    allowHost: (host) => LOCAL_HOSTS.includes(host),
+    allowOrigin: (origin) => {
+      try {
+        const o = new URL(origin);
+        const page = pageUrl(d.cfg);
+        return LOCAL_HOSTS.includes(o.hostname) || (page !== "" && o.origin === new URL(page).origin);
+      } catch { return false; }
+    },
+    env: () => cleanEnv(),
+    log: (msg, level) => d.store.event(msg, null, level ?? "info"),
+    // e.g. you@host.docker.internal: terminals on the host, not in here.
+    ssh: process.env.PR_DAEMON_TERMINAL_SSH?.trim() ?? "",
+    knownHosts: join(WORK_HOME, "terminal-known_hosts"),
+  });
   const server = createServer(async (req, res) => {
     try {
       const host = (req.headers.host ?? "").replace(/:\d+$/, "");
-      if (!["localhost", "127.0.0.1", "[::1]"].includes(host)) return send(res, 403, { error: "localhost only" });
+      if (!LOCAL_HOSTS.includes(host)) return send(res, 403, { error: "localhost only" });
       const url = new URL(req.url ?? "/", "http://localhost");
       const m = req.method ?? "GET";
       if (m !== "GET" && req.headers["x-pr-daemon"] !== "1") return send(res, 403, { error: "missing X-PR-Daemon header" });
@@ -76,11 +99,14 @@ export function serve(d: Daemon): void {
         else d.restartStack(String(repo), String(branch));
         return send(res, 200, { ok: true });
       }
+      // A shell on this machine, in the browser: a separate app (src/terminal/).
+      if ((url.pathname === "/terminal" || url.pathname.startsWith("/terminal/")) && await terminal.handle(req, res, url.pathname)) return;
       send(res, 404, { error: "not found" });
     } catch (e) {
       send(res, 500, { error: (e as Error).message });
     }
   });
+  server.on("upgrade", terminal.upgrade);
   // Loopback unless PR_DAEMON_BIND says otherwise. docker/compose.yaml sets
   // 0.0.0.0, because in a container loopback is the container's own, which
   // Docker's published port can't reach (it dials the container's address);

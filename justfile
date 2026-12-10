@@ -201,6 +201,33 @@ COMPOSE := "docker compose -f docker/compose.yaml --env-file docker/.env"
 @container-build *args: _container_env
     {{ COMPOSE }} build {{ args }}
 
+# Set the web terminal's password (/terminal). Only its hash is stored (docker/.env), and the container restarts to use it
+terminal-password: _ensure_node_modules
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -rsp "New password for /terminal (at least 12 characters): " pw; echo
+    read -rsp "Again: " again; echo
+    [ "$pw" = "$again" ] || { echo "❌ the two passwords differ"; exit 1; }
+    hash=$(printf '%s' "$pw" | node --no-warnings src/terminal/hash-password.ts)
+    unset pw again
+    if [ ! -f docker/.env ]; then
+      echo -e "Not in a container (no docker/.env). Add this to the service's environment, then restart pr-daemon:"
+      echo -e "    {{ cyan }}PR_DAEMON_TERMINAL_PASSWORD_HASH=$hash{{ normal }}"
+      exit 0
+    fi
+    # Replace the old line (and any plain-text password) with the hash.
+    tmp=$(mktemp)
+    grep -v -E '^(# The web terminal password.*|PR_DAEMON_TERMINAL_PASSWORD(_HASH)?=.*)$' docker/.env > "$tmp" || true
+    printf '%s\n' "PR_DAEMON_TERMINAL_PASSWORD_HASH=$hash" >> "$tmp"
+    cat "$tmp" > docker/.env && rm "$tmp"
+    echo "✅ the hash is in docker/.env"
+    if [ -n "$({{ COMPOSE }} ps -q 2>/dev/null)" ]; then
+      {{ COMPOSE }} up -d
+      echo -e "✅ restarted. Log in at {{ green }}http://localhost:$(sed -n 's/^PR_DAEMON_PORT=//p' docker/.env | head -1 || echo 7377)/terminal{{ normal }}"
+    else
+      echo -e "Start it with {{ cyan }}just container-up{{ normal }}"
+    fi
+
 # Start the container (and again whenever Docker starts). Its logs: just container-logs
 container-up: _container_env
     #!/usr/bin/env bash

@@ -7,3 +7,4 @@ docker/.env
 #   .pr-daemon/credentials  the tokens and each repo's secrets (sync this, it is every login)
 #   .pr-daemon/work         clones, worktrees, logs, the db   (do NOT sync: gigabytes, rebuildable)
 /.pr-daemon/
+__pycache__/
