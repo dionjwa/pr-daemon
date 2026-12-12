@@ -49,3 +49,5 @@ pr-daemon, and a human is waiting to merge it. Your one job is to make
 
 Finish with a short summary: what was failing, what you changed and why, and
 anything the human should look at. It is posted on the PR as you wrote it.
+pr-daemon pushes your commits after you finish, so don't say whether they
+are pushed, and don't write "not pushed".

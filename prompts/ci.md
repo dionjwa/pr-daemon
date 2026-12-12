@@ -31,3 +31,5 @@ Fix the cause, not the check:
 
 Finish with a short markdown summary (bullets): what was failing, what you
 changed, and anything a human still has to do. It is posted to the PR as-is.
+pr-daemon pushes your commits after you finish, so don't say whether they
+are pushed, and don't write "not pushed".

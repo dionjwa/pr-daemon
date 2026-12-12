@@ -25,3 +25,5 @@ them. If nothing is worth changing, change nothing and say so.
 
 Finish with a short markdown summary (bullets) of what you changed. It is
 posted to the PR as-is.
+pr-daemon pushes your commits after you finish, so don't say whether they
+are pushed, and don't write "not pushed".
