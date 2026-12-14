@@ -439,6 +439,16 @@ just container-restart        # rebuild and restart: how a code change is picked
 - **Don't `git add -A` the agent's leftovers.** Tool caches (e.g.
   `.impeccable/hook.cache.json`) were committed into a PR once. Commit tracked
   changes only (`add -u`) and log untracked files.
+- **`add -u` still takes tracked files the stack rewrote.** superslides'
+  nhost stack runs a Hasura console with `api/nhost` mounted read-write. It
+  exported the metadata over the worktree between jobs (comments stripped),
+  a merge refused the dirty worktree, and the next revise committed it as
+  "uncommitted agent changes". So every job that starts fresh first runs
+  `setAsideStrays()` (in `prWorktree()`, `build`, `adopt`, `pull`): tracked
+  changes go to `out/<branch>/set-aside-<job>.patch` and the worktree is
+  reset to HEAD. It is not done on a resume (the changes can be the agent's
+  own) or during a merge. A stack that writes *while* an agent runs is still
+  committed with the agent's work.
 - **Pushes touching `.github/workflows/` are rejected** when the login lacks
   the `workflow` scope (or a fine-grained token lacks Workflows write). Agent
   work is pushed through `pushWork()`: for a repo without `workflows = true`

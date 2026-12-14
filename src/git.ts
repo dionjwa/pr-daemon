@@ -1,6 +1,6 @@
 // One cached clone per repo; every issue branch is a worktree off it.
 // Auth goes through `gh auth git-credential`, so no token is written to disk.
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { claudeEnv } from "./agent.ts";
 import { WORK_HOME } from "./config.ts";
@@ -200,6 +200,30 @@ export async function addReference(refs: string, repo: string, branch = ""): Pro
   await git(dir, "config", "remote.origin.pushurl", "/dev/null");
   await git(dir, "config", "core.hooksPath", "/dev/null");
   return dir;
+}
+
+/** Tracked files that differ from HEAD (staged or not). Untracked files are not counted. */
+export async function dirtyFiles(wt: string): Promise<string[]> {
+  return (await git(wt, "diff", "--name-only", "HEAD")).split("\n").filter(Boolean);
+}
+
+/**
+ * Take tracked changes that no job made out of the worktree, so that
+ * `commitLeftovers()` never commits them as the agent's. Seen: a running nhost
+ * stack's Hasura console wrote its metadata back to the worktree (comments
+ * removed), and a revise committed it as "uncommitted agent changes". The
+ * changes are kept as a patch in `dir`; `git apply <patch>` brings them back.
+ */
+export async function setAside(wt: string, dir: string, tag: string | number): Promise<{ files: string[]; patch: string } | null> {
+  const files = await dirtyFiles(wt);
+  if (!files.length) return null;
+  mkdirSync(dir, { recursive: true });
+  const patch = join(dir, `set-aside-${tag}.patch`);
+  const diff = await run("git", ["-C", wt, "diff", "--binary", "HEAD"]);
+  if (diff.code !== 0) throw new Error(`git diff failed in ${wt}: ${diff.stderr.trim()}`);
+  writeFileSync(patch, diff.stdout);
+  await git(wt, "reset", "-q", "--hard", "HEAD");   // tracked files only: untracked ones stay
+  return { files, patch };
 }
 
 /** Commit tracked edits the agent left behind. Untracked files (tool caches, logs) are left alone. */

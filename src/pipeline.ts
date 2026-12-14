@@ -106,7 +106,25 @@ async function prWorktree(ctx: Ctx, p: gh.PR): Promise<{ branch: string; wt: str
   const wt = await git.ensureBranchWorktree(repo, branch);
   ctx.current_wt = wt;
   ctx.current_branch = branch;
+  await setAsideStrays(ctx, wt, branch);
   return { branch, wt, issue: issueForPr(ctx.store, repo, branch, p.number) };
+}
+
+/**
+ * Before a job starts on a worktree, take out tracked changes no job made, so
+ * they are never committed as the agent's work. The usual source is the
+ * branch's own stack writing to tracked files (nhost's Hasura console
+ * re-exports its metadata). Skipped when the job resumes (the changes can be
+ * its own agent's, from before the pause) and during a merge (they are the
+ * merge's).
+ */
+async function setAsideStrays(ctx: Ctx, wt: string, branch: string): Promise<void> {
+  if (ctx.job.session_id || (await git.mergeInProgress(wt))) return;
+  const r = await git.setAside(wt, git.outDir(ctx.repo.name, branch), ctx.job.id);
+  if (!r) return;
+  const shown = r.files.slice(0, 8).join(" ") + (r.files.length > 8 ? ` (+${r.files.length - 8} more)` : "");
+  ctx.store.event(`${branch}: ${r.files.length} tracked file(s) were changed outside any job, probably by the stack: ${shown}. ` +
+    `Set aside so they are not committed as the agent's work. To get them back: git -C '${wt}' apply '${r.patch}'`, ctx.job.id, "warn");
 }
 
 /**
@@ -521,6 +539,7 @@ export async function build(ctx: Ctx): Promise<void> {
   const out = git.outDir(repo.name, branch);
   if (!resuming) rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "screenshots"), { recursive: true });
+  await setAsideStrays(ctx, wt, branch);
 
   await gh.setStatus(repo.name, n, cfg.label, "working");
   if (!resuming) await gh.comment(repo.name, n, `🛠️ **pr-daemon** is on it.\n- branch: \`${branch}\`\n- status: ${ctx.statusUrl}`);
@@ -709,6 +728,7 @@ export async function adopt(ctx: Ctx): Promise<void> {
   const wt = await git.ensureBranchWorktree(repo.name, branch);
   ctx.current_wt = wt;
   ctx.current_branch = branch;
+  await setAsideStrays(ctx, wt, branch);
   store.update(job.id, { branch, pr: n });
   const out = git.outDir(repo.name, branch);
   mkdirSync(out, { recursive: true });
@@ -1634,6 +1654,7 @@ export async function pull(ctx: Ctx): Promise<void> {
   if (!s || s.stopped_at || !s.pr || !existsSync(s.worktree)) return;
   if ((await gh.pr(repo.name, s.pr)).state !== "open") return;
   await trustCode(ctx, s.pr);
+  await setAsideStrays(ctx, s.worktree, s.branch);
   const p = await git.pullBranch(s.worktree, s.branch).catch((e: Error) => {
     throw new FailError(`couldn't fast-forward ${s.branch} to GitHub's head: ${lastLine(e.message)}. ` +
       `The worktree has commits or changes GitHub doesn't. To see them: ` +

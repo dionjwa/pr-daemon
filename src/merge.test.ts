@@ -128,6 +128,20 @@ test("a clean merge is committed with both parents", async () => {
   assert.equal((await git.startMerge(wt, "main", "7-feature")).upToDate, true);
 });
 
+test("setAside: changes no job made leave the worktree as a patch, untracked files stay, and the patch brings them back", async () => {
+  const { wt, before } = repoWith("one\ntwo\nthree\nfour\n", "zero\n");
+  assert.equal(await git.setAside(wt, join(wt, "..", "out"), 1), null);
+  writeFileSync(join(wt, "a.txt"), "rewritten by the stack\n");
+  writeFileSync(join(wt, "u.txt"), "untracked\n");
+  const r = await git.setAside(wt, join(wt, "..", "out"), 2);
+  assert.deepEqual(r?.files, ["a.txt"]);
+  assert.equal(sh(wt, "rev-parse", "HEAD"), before);
+  assert.deepEqual(await git.dirtyFiles(wt), []);
+  assert.equal(readFileSync(join(wt, "u.txt"), "utf8"), "untracked\n");
+  sh(wt, "apply", r!.patch);
+  assert.equal(readFileSync(join(wt, "a.txt"), "utf8"), "rewritten by the stack\n");
+});
+
 test("a conflict is left in progress, resolved, committed; or thrown away", async () => {
   const { wt, before } = repoWith("one\nTWO (branch)\nthree\n", "one\nTWO (main)\nthree\n");
   const m = await git.startMerge(wt, "main", "7-feature");
