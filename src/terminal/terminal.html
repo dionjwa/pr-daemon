@@ -10,7 +10,9 @@
   #term { position: absolute; inset: 0; padding: 6px 0 0 8px; box-sizing: border-box; }
   #state { position: fixed; top: 8px; right: 12px; z-index: 10; font: 12px system-ui, sans-serif;
            color: #ddd; background: #a33; padding: 3px 8px; border-radius: 4px; }
-  #state[hidden] { display: none; }
+  #state[hidden], #copied[hidden] { display: none; }
+  #copied { position: fixed; bottom: 10px; right: 12px; z-index: 10; font: 12px system-ui, sans-serif;
+            color: #ddd; background: #2a6; padding: 3px 8px; border-radius: 4px; pointer-events: none; }
   #home { position: fixed; top: 6px; right: 14px; z-index: 9; font: 12px system-ui, sans-serif; color: #aaa;
           background: #333; padding: 3px 8px; border-radius: 4px; text-decoration: none; opacity: 0; transition: opacity .2s; }
   #home:hover, #home:focus { opacity: 1; }
@@ -19,6 +21,7 @@
 <body>
 <div id="term"></div>
 <div id="state" hidden></div>
+<div id="copied" hidden>copied</div>
 <a id="home" href="/terminal" target="pr-daemon-terminals" title="All terminals">all terminals</a>
 <script src="/terminal/assets/xterm.js"></script>
 <script src="/terminal/assets/addon-fit.js"></script>
@@ -36,6 +39,9 @@ const term = new Terminal({
   fontSize: 13,
   scrollback: 10000,
   allowProposedApi: true,
+  // A program with mouse mode on (tmux, vim, claude) takes the drag. Option+drag
+  // (macOS) or Shift+drag (others) still selects text.
+  macOptionClickForcesSelection: true,
   theme: { background: "#1e1e1e" },
 });
 const fit = new FitAddon.FitAddon();
@@ -52,6 +58,43 @@ term.focus();
 
 const state = document.getElementById("state");
 const show = (text) => { state.textContent = text; state.hidden = !text; };
+
+// Copy. Selecting text copies it (on mouseup, so the browser sees a user
+// gesture), and Cmd+C / Ctrl+Shift+C copy the selection. Ctrl+C with no
+// selection still goes to the shell.
+async function copy(text) {
+  if (!text) return false;
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch { // no Clipboard API (http on a non-local address): the old way
+    const ta = Object.assign(document.createElement("textarea"), { value: text });
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.append(ta); ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove(); term.focus();
+    return ok;
+  }
+}
+const copied = document.getElementById("copied");
+let copiedTimer = 0;
+async function copySelection() {
+  if (!(await copy(term.getSelection()))) return;
+  copied.hidden = false;
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { copied.hidden = true; }, 900);
+}
+document.getElementById("term").addEventListener("mouseup", () => {
+  if (term.hasSelection()) copySelection();
+});
+term.attachCustomKeyEventHandler((e) => {
+  if (e.type !== "keydown" || !term.hasSelection()) return true;
+  const k = e.key.toLowerCase();
+  if ((e.metaKey && k === "c") || (e.ctrlKey && e.shiftKey && k === "c")) {
+    e.preventDefault();
+    copySelection();
+    return false;
+  }
+  return true;
+});
 
 let ws = null, exited = false, retry = 0;
 
