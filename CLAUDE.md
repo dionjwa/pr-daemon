@@ -75,6 +75,28 @@ get its stack and a review. One long-running process on the owner's machine
 11. with `[preview] domain` set: runs Caddy so each branch is at
     `https://<branch>.<domain>`
 
+**A third way in: Chat on the status page** (`src/chat.ts`, `#chat` in
+`ui.html`, `/api/thread*` in web.ts, `Daemon.newIssue()` / `sendMessage()` /
+`buildIssue()` / `flushChat()`). The owner's message makes the same job a
+`/pr-daemon` comment would (discuss on an issue with no PR, revise on a PR,
+`chatTarget()`), with no comment and no poll. Messages wait in kv
+`chat-pending:<repo>#<n>` while a build has no PR yet, and join a page job
+that is still queued (one turn). The page is behind the login, so its
+messages are trusted. They are **not** posted to GitHub (the owner's choice:
+replies only), so they live in the jobs' payloads (`fromPage`, `messages`)
+and `pageMessages()` adds them to the build, revise and discuss prompts'
+conversation. Build it adds the label and queues the build under that label
+event's own trigger key, so the poll doesn't queue it twice. New feature
+makes the issue through `gh.createIssue()`; kv `chat:<repo>#<n>` keeps its
+title for the list. **Stop and edit** (`Daemon.withdraw()`) cancels a page
+run and marks its payload `withdrawn`: no prompt carries those words again
+(`jobMessages()`), and Resume/Retry refuse it. That only works because a page
+run's discuss/revise **forks** the session it resumes (`agentStep({ fork })`
+→ `--session-id <new> --resume <old> --fork-session`; `--session-id` first
+for `agentPids()`), and the discuss session key / `builder_session` move to
+the fork only when the run succeeds. A stopped run's file edits are set
+aside by the next job (`setAsideStrays()`).
+
 **A second way in:** the `agent` label on a **PR** instead of an issue runs
 `adopt` (`pipeline.adopt()`). It does the whole of steps 2–4 — worktree, the
 project's own `up` with the same `publicEnv`, so the branch gets its **public
@@ -356,6 +378,7 @@ A human always merges.
 | `pipeline.ts` | The jobs (`JOBS`): `build`, `adopt`, `review`, `revise`, `discuss`, `ci`, `merge`, `teardown`, `restart`, `pull`. `bringUp()` is the one place that runs `up` and writes the stack row. `decideMode()` picks stack or CI only (labels, config, triage). `agentStep()` runs Claude under the budget. Prompt templates are rendered from `prompts/*.md` with a single-pass `{{VAR}}` |
 | `agent.ts` | Spawns `claude -p --output-format stream-json --verbose`, with `--session-id` for new sessions and `--resume` to continue. Live usage deltas, tool-activity lines, stall timer, kill switch, rate-limit detection |
 | `transcript.ts` | Parses an agent's `*.jsonl` log into what it said, each tool call and its result, for `GET /api/jobs/<id>/transcript?from=N` (the page polls for new entries). `agentLog(job)` in `pipeline.ts` is the one place that knows each job's log path |
+| `chat.ts` | The pure rules of Chat on the status page: `chatTarget()` (discuss, revise, or hold until the build's PR opens), `joinMessages()`, `pageTalk()` (page messages in the conversation's shape, for prompts), `jobMessages()` |
 | `merge.ts` | The pure merge decisions: `assessConflicts()` (agent or human), `hasConflictMarkers()`, `parseMergeReport()` (the agent's `CONFIDENCE` / `NEEDS_HUMAN` trailer), `reviewReasons()` (what makes a pushed merge "needs your review"). The git side (`startMerge`, `conflicts`, `abortMerge`, `commitMerge`) is in `git.ts` |
 | `budget.ts` | Rolling-window sum, per-issue sum, `gate()`, and when the window frees up |
 | `proxy.ts` | Caddy supervisor. `caddyConfig()` is pure (unit-tested): routes are rebuilt from the stacks table every 5s and loaded via the admin API when the hash changes |

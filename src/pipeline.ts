@@ -15,6 +15,7 @@ import { assessConflicts, hasConflictMarkers, parseMergeReport, reviewReasons } 
 import { syncHosts } from "./hosts.ts";
 import { publicEnv, publicUrl, serviceUrl, stackRoutes } from "./proxy.ts";
 import * as stack from "./stack.ts";
+import { jobMessages, pageTalk } from "./chat.ts";
 import { skillsUsed } from "./transcript.ts";
 import { LOCAL_HOST, step, tail, unnotify, viaHost } from "./util.ts";
 
@@ -74,6 +75,8 @@ interface Payload {
   merge?: { before: string; baseSha: string; mergeBase: string; conflicts: git.Conflict[]; cautions: string[] };
   /** teardown/restart queued because a person swapped the mode label: to CI only (down, keep the row) or to a stack (up). */
   toCi?: boolean; toStack?: boolean;
+  /** Written on the status page (chat.ts): `feedback` is these messages joined. */
+  fromPage?: boolean; messages?: { text: string; at: number }[]; withdrawn?: boolean;
 }
 function payload(job: Job): Payload {
   try { return JSON.parse(job.payload || "{}"); } catch { return {}; }
@@ -436,7 +439,7 @@ export function agentLog(job: Pick<Job, "id" | "kind" | "repo" | "branch">): str
  * resume no longer exists: resuming only saves context and cache, so a lost
  * transcript must never be what fails the job.
  */
-export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resume?: string; fresh?: string; issue: number; keepSession?: boolean; model?: string; maxTurns?: number }): Promise<string> {
+export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resume?: string; fresh?: string; issue: number; keepSession?: boolean; model?: string; maxTurns?: number; fork?: boolean }): Promise<string> {
   const { store, job } = ctx;
   const cfg = ctx.cfg();
   const g0 = gate(store, cfg, job.repo, o.issue);
@@ -446,10 +449,12 @@ export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resu
   type Stop = { reason: string; retryAt: number | null; needsHuman: boolean };
   for (let attempt = 1; ; attempt++) {
     if (ctx.halted) throw new Error("pr-daemon is shutting down");
+    // Stopped before the agent started (during `up`, say): don't start it.
+    if (ctx.cancelled) throw new CancelError("cancelled");
     let stop: Stop | null = null;
     step(attempt === 1 ? "the agent is working (open the job for its transcript)" : `the agent is working, attempt ${attempt}`);
     const run = startAgent({
-      cwd: ctx.current_wt ?? ".", prompt: promptText, logFile: o.log, resume,
+      cwd: ctx.current_wt ?? ".", prompt: promptText, logFile: o.log, resume, fork: !!resume && o.fork,
       // An agent that runs `up` itself (the stack broke mid-build) must start it
       // as pr-daemon would: without these, the stack serves local-only and its
       // public preview is refused (Vite's allowedHosts, seen on superslides.io #239).
@@ -500,6 +505,17 @@ export async function agentStep(ctx: Ctx, o: { prompt: string; log: string; resu
  * is none. The body states the task; the conversation refines it, and where
  * they disagree the later word wins. Pure.
  */
+/**
+ * What the owner wrote on the status page about these issues/PRs (chat.ts),
+ * in the shape of the GitHub conversation. It is not on GitHub, so every
+ * prompt that carries the conversation adds it. `except`: the job whose own
+ * message is the prompt's FEEDBACK.
+ */
+function pageMessages(store: Store, repo: string, numbers: number[], branches: string[], except = 0): string {
+  return pageTalk(store.jobsFor(repo, numbers, branches).filter((j) => j.id !== except).flatMap((j) => jobMessages(j.payload)));
+}
+const withPage = (talk: string, page: string) => [talk, page].filter(Boolean).join("\n\n");
+
 export function buildDiscussion(text: string): string {
   if (!text.trim()) return "";
   return `
@@ -568,7 +584,7 @@ export async function build(ctx: Ctx): Promise<void> {
   if (talk.dropped) store.event(`left ${talk.dropped} issue comment(s) from people not in allowed_users out of the prompt`, job.id);
   const vars = {
     REPO: repo.name, BRANCH: branch, BASE: base, ISSUE_NUMBER: n, ISSUE_TITLE: issue.title, ISSUE_URL: issue.html_url,
-    ISSUE_BODY: issue.body ?? "", DISCUSSION: buildDiscussion(talk.text), OUT: out, PREVIEW_URL: ci ? "none (CI only)" : stackWhere(cfg, branch, s), UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)", STACK_NOTE: stackNote,
+    ISSUE_BODY: issue.body ?? "", DISCUSSION: buildDiscussion(withPage(talk.text, pageMessages(store, repo.name, [n], [discussBranch(n)]))), OUT: out, PREVIEW_URL: ci ? "none (CI only)" : stackWhere(cfg, branch, s), UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)", STACK_NOTE: stackNote,
     REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo),
   };
   writeFileSync(join(out, "prompt-build.md"), prompt("build", vars));
@@ -1054,12 +1070,16 @@ export async function revise(ctx: Ctx): Promise<void> {
   if (talk.dropped) store.event(`left ${talk.dropped} PR comment(s) from people not in allowed_users out of the prompt`, job.id);
   const text = prompt("revise", {
     PR_NUMBER: job.number, ISSUE_NUMBER: n, REPO: repo.name, BRANCH: branch, OUT: out, STACK_NOTE: stackNoteFor(ctx, branch, s, out),
-    FEEDBACK: payload(job).feedback ?? "", DISCUSSION: talk.text || "(none)", UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)",
+    FEEDBACK: payload(job).feedback ?? "", DISCUSSION: withPage(talk.text, pageMessages(store, repo.name, [job.number, n], [branch, discussBranch(n)], job.id)) || "(none)", UP_CMD: repo.up, CHECK_CMD: checkCmd || "(none)",
     REFERENCES: refsNote(wt), WORKFLOWS: workflowsNote(repo), FROM_REVIEW: payload(job).fromReview ? FROM_REVIEW : "",
   });
+  // A page message runs in a fork of the builder's session: stopped to be
+  // edited, it leaves the builder's session as it was (see chat.ts).
+  const fork = !!payload(job).fromPage;
   const summary = await agentStep(ctx, job.session_id
-    ? { prompt: "pr-daemon paused you. Continue addressing the feedback from where you left off.", log: agentLog({ ...job, branch })!, resume: job.session_id, fresh: text, issue: n }
-    : { prompt: text, log: agentLog({ ...job, branch })!, resume: builder || undefined, fresh: text, issue: n });
+    ? { prompt: "pr-daemon paused you. Continue addressing the feedback from where you left off.", log: agentLog({ ...job, branch })!, resume: job.session_id, fresh: text, issue: n, fork }
+    : { prompt: text, log: agentLog({ ...job, branch })!, resume: builder || undefined, fresh: text, issue: n, fork });
+  if (ctx.cancelled) throw new CancelError("cancelled");
   // The session that now holds this branch's context: the builder's, or a fresh one if that was lost.
   store.upsertStack({ repo: repo.name, branch, issue: n, worktree: wt, builder_session: store.job(job.id)!.session_id });
 
@@ -1123,7 +1143,7 @@ export async function discuss(ctx: Ctx): Promise<void> {
   try {
     const talk = await gh.trustedDiscussion(repo.name, n, await gh.trustedAuthors(cfg.allowedUsers, repo), commentId, true);
     if (talk.dropped) store.event(`left ${talk.dropped} issue comment(s) from people not in allowed_users out of the prompt`, job.id);
-    const discussion = talk.text || "(none)";
+    const discussion = withPage(talk.text, pageMessages(store, repo.name, [n], [branch], job.id)) || "(none)";
     const full = prompt("discuss", {
       REPO: repo.name, ISSUE_NUMBER: n, ISSUE_TITLE: issue.title, ISSUE_URL: issue.html_url, ISSUE_BODY: issue.body ?? "",
       DISCUSSION: discussion, FEEDBACK: feedback || "(no question: give your view of the issue)", BASE: base, LABEL: cfg.label, REFERENCES: refsNote(wt),
@@ -1132,12 +1152,16 @@ export async function discuss(ctx: Ctx): Promise<void> {
     // The conversation so far lives in the issue's session; a follow-up only needs what's new.
     const sessionKey = `discuss-session:${repo.name}#${n}`;
     const previous = store.get(sessionKey);
-    const followUp = `There's a new comment in the discussion on issue #${n}. The conversation now (trusted people only):\n\n${discussion}\n\n` +
+    const followUp = (payload(job).fromPage
+      ? `The owner wrote to you on the pr-daemon status page about issue #${n}. The conversation now (trusted people only):\n\n${discussion}\n\n`
+      : `There's a new comment in the discussion on issue #${n}. The conversation now (trusted people only):\n\n${discussion}\n\n`) +
       `What you were just asked:\n\n${feedback || "(no question: give your view)"}\n\nThe checkout has been refreshed to the latest \`${base}\`. ` +
       `Same rules as before: change nothing, and finish with your reply in markdown, posted on the issue as-is.`;
+    const fork = !!payload(job).fromPage;
     const reply = await agentStep(ctx, job.session_id
-      ? { prompt: "pr-daemon paused you. Continue from where you left off, and finish with your reply.", log: agentLog({ ...job, branch })!, resume: job.session_id, fresh: full, issue: n }
-      : { prompt: previous ? followUp : full, log: agentLog({ ...job, branch })!, resume: previous, fresh: full, issue: n });
+      ? { prompt: "pr-daemon paused you. Continue from where you left off, and finish with your reply.", log: agentLog({ ...job, branch })!, resume: job.session_id, fresh: full, issue: n, fork }
+      : { prompt: previous ? followUp : full, log: agentLog({ ...job, branch })!, resume: previous, fresh: full, issue: n, fork });
+    if (ctx.cancelled) throw new CancelError("cancelled");
     store.set(sessionKey, store.job(job.id)!.session_id);
     await gh.comment(repo.name, n, `💬 **pr-daemon**\n\n${reply.trim()}`);
     ctx.notice = { kind: "replied", level: "ok", title: `💬 Replied: ${repo.name} #${n}`, body: issue.title, url: issue.html_url };

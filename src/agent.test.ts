@@ -16,3 +16,9 @@ test("stderrError drops the workspace-trust warning and keeps the real error", (
   assert.equal(stderrError(`${trust}\n`), "");
   assert.equal(stderrError(`${trust}\nNo conversation found with session ID: abc\n`), "No conversation found with session ID: abc");
 });
+
+test("agentPids: a forked run is known by its own new session, which comes first", async () => {
+  const { agentPids } = await import("./agent.ts");
+  const ps = "  42 claude -p hi --permission-mode bypassPermissions --session-id 11111111-1111-1111-1111-111111111111 --resume 22222222-2222-2222-2222-222222222222 --fork-session";
+  assert.deepEqual(agentPids(ps, ["11111111-1111-1111-1111-111111111111"]), [{ pid: 42, session: "11111111-1111-1111-1111-111111111111" }]);
+});

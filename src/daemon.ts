@@ -17,6 +17,7 @@ import { Proxy, pageUrl, publicUrl, serviceUrl, stackRoutes, STOP_WAIT_MS } from
 import { paths, setupDoc } from "./setup.ts";
 import * as stack from "./stack.ts";
 import { agentPids } from "./agent.ts";
+import { chatTarget, jobMessages, joinMessages, type ChatMeta, type PageMessage } from "./chat.ts";
 import { parseTranscript, type Entry } from "./transcript.ts";
 import { asOwner, withSteps, CONFIG_HOME, CREDENTIALS_HOME, DATA_HOME, formatAmount, formatDuration, ghAuth, inContainer, loginName, notifier, notify, unnotify, WORK_HOME } from "./util.ts";
 
@@ -792,6 +793,7 @@ export class Daemon {
   }
 
   tick(): void {
+    this.flushChat();
     if (this.paused || this.quitting) return;
     const runningJobs = [...this.running.values()].map((c) => c.job);
     let agents = runningJobs.filter((j) => AGENT_KINDS.includes(j.kind)).length;
@@ -933,6 +935,7 @@ export class Daemon {
   /** Continue where it left off (same Claude session). */
   resume(id: number): void {
     const j = this.store.job(id);
+    if (j && this.isWithdrawn(j)) { this.store.event("its message was taken back to edit: send it again instead", id, "warn"); return; }
     if (j && ["paused", "failed", "cancelled"].includes(j.state)) {
       this.store.update(id, { state: "queued", reason: "resumed by you", resume_after: null, finished_at: null });
       this.tick();
@@ -941,6 +944,7 @@ export class Daemon {
   /** Start over (fresh Claude session). */
   retry(id: number): void {
     const j = this.store.job(id);
+    if (j && this.isWithdrawn(j)) { this.store.event("its message was taken back to edit: send it again instead", id, "warn"); return; }
     if (j && ["paused", "failed", "cancelled", "done"].includes(j.state)) {
       this.store.update(id, { state: "queued", reason: "retried by you", session_id: "", resume_after: null, finished_at: null });
       this.tick();
@@ -984,6 +988,185 @@ export class Daemon {
     if (!file || !existsSync(file)) return { file, total: 0, entries: [] };
     const all = parseTranscript(readFileSync(file, "utf8"));
     return { file, total: all.length, entries: all.slice(from > all.length ? 0 : from) };
+  }
+
+  // ------------------------------------------------------------ chat from the page
+  // The owner talks to the agent from the status page (chat.ts): no comment
+  // to write, no poll to wait for. A message becomes the job a `/pr-daemon`
+  // comment would make, in the same Claude session. Messages wait in kv
+  // `chat-pending:<repo>#<n>` until they have somewhere to go (a build with
+  // no PR yet), and join a page job that is still queued, so a burst of
+  // messages is one turn.
+
+  private repoNamed(name: string): string {
+    if (!this.cfg.repos.some((r) => r.name === name)) throw new Error(`${name} is not in the config`);
+    return name;
+  }
+  private chatMeta(repo: string, n: number): ChatMeta | null {
+    try { return JSON.parse(this.store.get(`chat:${repo}#${n}`) ?? "null"); } catch { return null; }
+  }
+  private saveChatMeta(repo: string, n: number, m: ChatMeta): void { this.store.set(`chat:${repo}#${n}`, JSON.stringify(m)); }
+  private stackOf(repo: string, n: number): Stack | undefined {
+    return this.store.stackForIssue(repo, n) ?? this.store.stacks().find((s) => s.repo === repo && s.pr === n);
+  }
+
+  /** A new issue in your words; then a discussion with the agent, or a build at once. */
+  async newIssue(o: { repo: string; title: string; body: string; build: boolean }): Promise<{ n: number }> {
+    const repo = this.repoNamed(o.repo);
+    const title = o.title.trim();
+    if (!title) throw new Error("the issue needs a title");
+    const issue = await asOwner(repo, () => gh.createIssue(repo, title, o.body.trim()));
+    this.saveChatMeta(repo, issue.number, { title, isPr: false, at: Date.now() });
+    this.store.event(`created ${repo}#${issue.number} "${title}" from the status page`);
+    if (o.build) await this.buildIssue(repo, issue.number);
+    else await this.sendMessage(repo, issue.number, "");
+    return { n: issue.number };
+  }
+
+  /**
+   * One message to the agent on issue or PR `n`. An empty one asks for the
+   * agent's view of the issue (what a new idea starts with).
+   */
+  async sendMessage(repoName: string, n: number, text: string): Promise<void> {
+    const repo = this.repoNamed(repoName);
+    let meta = this.chatMeta(repo, n);
+    if (!meta || (meta.isPr && !meta.branch)) {
+      const i = await asOwner(repo, () => gh.issue(repo, n));
+      if (i.state !== "open") throw new Error(`#${n} is closed`);
+      meta = { title: i.title, isPr: gh.isPullRequest(i), at: Date.now() };
+      if (meta.isPr) meta.branch = (await asOwner(repo, () => gh.pr(repo, n))).head.ref;
+    }
+    this.saveChatMeta(repo, n, { ...meta, at: Date.now() });
+    const key = `chat-pending:${repo}#${n}`;
+    const pending: PageMessage[] = JSON.parse(this.store.get(key) ?? "[]");
+    this.store.set(key, JSON.stringify([...pending, { text: text.trim(), at: Date.now() }]));
+    this.tick();
+  }
+
+  /** Label the issue and queue its build now, keyed by that label event, so the poll doesn't queue it again. */
+  async buildIssue(repoName: string, n: number): Promise<void> {
+    const repo = this.repoNamed(repoName);
+    if (this.store.activeFor(repo, "build", n)) return;
+    await asOwner(repo, async () => {
+      await gh.ensureLabels(repo, this.cfg.label);
+      await gh.addLabel(repo, n, this.cfg.label);
+      const ev = await gh.lastLabeled(repo, n, this.cfg.label);
+      // The build checks who wrote the issue when it starts, as it does for a label from GitHub.
+      const id = ev && this.store.enqueue({ repo, kind: "build", number: n, trigger_key: `label:${repo}#${n}:${ev.id}` });
+      if (id) this.store.event(`queued build for ${repo}#${n} (Build it on the status page)`, id);
+    });
+    this.tick();
+  }
+
+  /**
+   * Take your words back to edit them. With `jobId`: stop that run (queued,
+   * running or paused) and mark its messages withdrawn, so no prompt carries
+   * them and it can't be resumed. A page run works in a fork of the
+   * conversation's session (chat.ts), so the session the next message
+   * resumes never saw them. Without: the messages still waiting for a PR.
+   * Returns the text, for the page to put back in the message box.
+   */
+  withdraw(repo: string, n: number, jobId?: number): { text: string } {
+    if (!jobId) {
+      const key = `chat-pending:${repo}#${n}`;
+      let msgs: PageMessage[] = [];
+      try { msgs = JSON.parse(this.store.get(key) ?? "[]"); } catch { /* none */ }
+      this.store.del(key);
+      return { text: joinMessages(msgs) };
+    }
+    const j = this.store.job(jobId);
+    if (!j || j.repo !== repo) throw new Error(`no job ${jobId} in ${repo}`);
+    const msgs = jobMessages(j.payload);
+    if (!msgs.length) throw new Error("that run didn't start from a message on this page");
+    if (!["queued", "running", "paused"].includes(j.state)) throw new Error(`that run is ${j.state}: its result stands, so write a new message instead`);
+    this.store.update(jobId, { payload: JSON.stringify({ ...JSON.parse(j.payload), withdrawn: true }) });
+    this.cancel(jobId, "stopped by you to edit your message");
+    return { text: joinMessages(msgs) };
+  }
+  private isWithdrawn(j: Job): boolean {
+    try { return !!JSON.parse(j.payload || "{}").withdrawn; } catch { return false; }
+  }
+
+  /** Page messages that can go somewhere now become jobs (or join a queued one). */
+  private flushChat(): void {
+    for (const [k, v] of Object.entries(this.store.kvPrefixed("chat-pending:"))) {
+      const m = /^(.+)#(\d+)$/.exec(k);
+      if (!m) { this.store.del(`chat-pending:${k}`); continue; }
+      const [repo, n] = [m[1], Number(m[2])];
+      let msgs: PageMessage[] = [];
+      try { msgs = JSON.parse(v); } catch { /* dropped below */ }
+      const meta = this.chatMeta(repo, n);
+      const s = this.stackOf(repo, n);
+      const t = chatTarget({ n, isPr: !!meta?.isPr, prBranch: meta?.branch, stack: s, building: !!this.store.activeFor(repo, "build", n) });
+      if (t.kind === "hold") continue;
+      this.store.del(`chat-pending:${k}`);
+      if (!msgs.length) continue;
+      const queued = this.store.jobsFor(repo, [t.number], []).find((j) => j.kind === t.kind && j.number === t.number
+        && j.state === "queued" && !j.session_id && jobMessages(j.payload).length);
+      if (queued) {
+        const all = [...jobMessages(queued.payload), ...msgs];
+        this.store.update(queued.id, { payload: JSON.stringify({ ...JSON.parse(queued.payload), messages: all, feedback: joinMessages(all) }) });
+        continue;
+      }
+      const id = this.store.enqueue({ repo, kind: t.kind, number: t.number, branch: t.branch, pr: t.kind === "revise" ? t.number : null,
+        trigger_key: `page:${repo}#${n}:${msgs[0].at}`, payload: { fromPage: true, messages: msgs, feedback: joinMessages(msgs) } });
+      if (id) this.store.event(`queued ${t.kind} for ${repo}#${t.number} (message on the status page)`, id);
+    }
+  }
+
+  /**
+   * One conversation for the page: every job on the issue, its discussion
+   * and its PR, oldest first, with what was asked in each. `n` is the issue
+   * (or the PR, for one pr-daemon didn't build).
+   */
+  thread(repo: string, n: number): unknown {
+    const meta = this.chatMeta(repo, n);
+    const s = this.stackOf(repo, n);
+    const pr = s?.pr ?? (meta?.isPr ? n : null);
+    const item = [...(this.labeled.get(repo) ?? [])].find((i) => i.number === n || i.number === pr);
+    const building = !!this.store.activeFor(repo, "build", n);
+    const pending: PageMessage[] = (() => { try { return JSON.parse(this.store.get(`chat-pending:${repo}#${n}`) ?? "[]"); } catch { return []; } })();
+    const t = chatTarget({ n, isPr: !!meta?.isPr, prBranch: meta?.branch, stack: s, building });
+    const jobs = this.store.jobsFor(repo, [n, pr ?? 0], [s?.branch ?? "", discussBranch(n), meta?.branch ?? ""]);
+    const built = jobs.some((j) => j.kind === "build" || j.kind === "adopt");
+    return {
+      repo, n, pr, title: meta?.title || item?.title || "", isPr: !!meta?.isPr,
+      branch: s?.branch ?? meta?.branch ?? "", preview: s && !s.stopped_at ? publicUrl(this.cfg, s.branch) || s.url : "",
+      canBuild: !pr && !built && !meta?.isPr, label: this.cfg.label,
+      target: t.kind === "hold" ? { kind: "hold", why: t.why } : { kind: t.kind, number: t.number },
+      pending,
+      jobs: jobs.map((j) => {
+        let p: { feedback?: string; commentId?: number; withdrawn?: boolean; messages?: PageMessage[] } = {};
+        try { p = JSON.parse(j.payload || "{}"); } catch { /* none */ }
+        return { id: j.id, kind: j.kind, number: j.number, state: j.state, reason: j.reason, tokensText: formatAmount(j.tokens),
+          created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at, resume_after: j.resume_after,
+          messages: p.withdrawn ? p.messages ?? [] : jobMessages(j.payload), withdrawn: !!p.withdrawn, comment: p.commentId ? p.feedback ?? "" : "",
+          step: j.state === "running" ? this.steps.get(j.id) ?? null : null };
+      }),
+    };
+  }
+
+  /** Every conversation the page can open: the work rows and the ones started or continued on the page, newest first. */
+  threads(): unknown[] {
+    const seen = new Map<string, { repo: string; n: number; pr: number | null; title: string; at: number }>();
+    for (const [k, v] of Object.entries(this.store.kvPrefixed("chat:"))) {
+      const m = /^(.+)#(\d+)$/.exec(k);
+      if (!m) continue;
+      let meta: ChatMeta | null = null;
+      try { meta = JSON.parse(v); } catch { continue; }
+      if (!meta || !this.cfg.repos.some((r) => r.name === m[1])) continue;
+      const n = Number(m[2]);
+      seen.set(k, { repo: m[1], n, pr: this.stackOf(m[1], n)?.pr ?? (meta.isPr ? n : null), title: meta.title, at: meta.at });
+    }
+    for (const r of this.work() as { repo: string; issue: number; pr: number | null; title: string; created_at?: number }[]) {
+      const k = `${r.repo}#${r.issue}`;
+      if (!seen.has(k)) seen.set(k, { repo: r.repo, n: r.issue, pr: r.pr, title: r.title, at: r.created_at ?? 0 });
+    }
+    const jobs = this.store.jobs(1000);
+    return [...seen.values()].map((t) => {
+      const last = jobs.filter((j) => j.repo === t.repo && [t.n, t.pr].includes(j.number)).sort((a, b) => b.id - a.id)[0];
+      return { ...t, at: Math.max(t.at, last?.created_at ?? 0), last: last ? { kind: last.kind, state: last.state } : null };
+    }).sort((a, b) => b.at - a.at);
   }
 
   // ------------------------------------------------------------ status for the page
