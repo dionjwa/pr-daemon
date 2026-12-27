@@ -1,11 +1,11 @@
 # pr-daemon in a container
 
 Run the daemon and its agents in a container so that **what an agent can reach
-is a list you wrote**, not your whole home directory. Three mounts go in — two
+is a list you wrote**, not your whole home directory. Four mounts go in — three
 to back up, one not to — plus the Docker socket, and nothing else of the host.
 
 ```bash
-cp docker/.env.example docker/.env   # set the three paths
+cp docker/.env.example docker/.env   # set the four paths
 just container-build                 # the daemon plus git, gh, just, docker, deno, claude, chromium
 just container-up                    # starts now, and whenever Docker starts
 just container-doctor                # tools, logins, mounts, and the work-disk path
@@ -20,13 +20,14 @@ host's loopback only.
 |---|---|---|---|
 | `$PR_DAEMON_CONFIG_DIR` → `/pr-daemon/config` | `config.toml`, `prompts/` (your review step prompts), `skills/` (skills for the agents) | read-write | **yes** — it is small and you wrote it by hand |
 | `$PR_DAEMON_CREDENTIALS_DIR` → `/pr-daemon/credentials` | `claude-token`, `gh-token`, `gh-tokens/<owner>`, `cloudflare-token`, `secrets/<org>__<repo>.env` | **read-only** | **yes** — and encrypt the backup |
+| `$PR_DAEMON_DATA` → the same path | `<org>__<repo>/`: files you leave for a repo's stack (a seed, an export); `up` gets the path as `$PR_DAEMON_DATA` | **read-only** | **yes** |
 | `$PR_DAEMON_WORK` → the same path | `repos/`, `worktrees/`, `out/`, `refs/`, `assets/`, `caddy/`, `pr-daemon.db`, `pr-daemon.log` | read-write | **no** — gigabytes, and all of it rebuildable |
 | `/var/run/docker.sock` | the host's Docker | read-write | — |
 
-In code these are `CONFIG_HOME`, `CREDENTIALS_HOME` and `WORK_HOME`
-(`src/util.ts`), set by `PR_DAEMON_CONFIG_HOME`,
-`PR_DAEMON_CREDENTIALS_HOME` and `PR_DAEMON_WORK_HOME`. Each one falls back to
-`PR_DAEMON_HOME`, so a host install is still one directory and nothing about it
+In code these are `CONFIG_HOME`, `CREDENTIALS_HOME`, `DATA_HOME` and
+`WORK_HOME` (`src/util.ts`), set by `PR_DAEMON_CONFIG_HOME`,
+`PR_DAEMON_CREDENTIALS_HOME`, `PR_DAEMON_DATA_HOME` and `PR_DAEMON_WORK_HOME`.
+Each one falls back to `PR_DAEMON_HOME` (data to `PR_DAEMON_HOME/data`), so a host install is still one directory and nothing about it
 changed.
 
 **Plugins and skills.** The agents in here don't see your `~/.claude`: the

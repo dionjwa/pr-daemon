@@ -1,10 +1,10 @@
 // pr-daemon command line.
 import { resolve4, resolve6, resolveCname } from "node:dns/promises";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_PATH, SKILLS_HOME, WORK_HOME, loadConfig, stepsFor } from "./config.ts";
+import { CONFIG_PATH, DATA_HOME, SKILLS_HOME, WORK_HOME, loadConfig, stepsFor } from "./config.ts";
 import { CLAUDE_TOKEN_ENV, CLAUDE_TOKEN_FILE, claudeAuth, claudeEnv } from "./agent.ts";
 import { Daemon, EXIT_DEADLINE_MS } from "./daemon.ts";
 import * as gh from "./gh.ts";
@@ -381,6 +381,7 @@ async function containerChecks(ok: (good: boolean, what: string, fix?: string) =
   console.log(`· running in a container (the host is reached as ${LOCAL_HOST || "nothing: set PR_DAEMON_LOCAL_HOST=host.docker.internal"})`);
   console.log(`    config      ${CONFIG_HOME}`);
   console.log(`    credentials ${CREDENTIALS_HOME}`);
+  console.log(`    data        ${DATA_HOME}`);
   console.log(`    work        ${WORK_HOME}`);
   console.log(`    skills      ${SKILLS_HOME} (as ~/.claude/skills)`);
   for (const [what, dir] of [["config", CONFIG_HOME], ["work", WORK_HOME]] as const) {
@@ -396,6 +397,24 @@ async function containerChecks(ok: (good: boolean, what: string, fix?: string) =
   try { writeFileSync(credProbe, "x"); credWritable = true; rmSync(credProbe); } catch { /* as intended */ }
   if (credWritable) console.log(`· the credentials mount is writable. Adding ":ro" to it in docker/compose.yaml means nothing in here can alter a login.`);
   else ok(true, `the credentials mount is read-only (${CREDENTIALS_HOME})`);
+
+  // The data mount: read-only like the credentials, and at the host's own path
+  // like the work disk, so a stack's compose file can bind-mount from it.
+  if (!existsSync(DATA_HOME)) {
+    console.log(`· no data mount at ${DATA_HOME}. Only needed if a repo's preview stack reads files you leave for it ($PR_DAEMON_DATA):
+    → set PR_DAEMON_DATA in docker/.env to a host directory, then: just container-restart`);
+  } else {
+    const dataProbe = join(DATA_HOME, `.pr-daemon-write-test-${process.pid}`);
+    let dataWritable = false;
+    try { writeFileSync(dataProbe, "x"); dataWritable = true; rmSync(dataProbe); } catch { /* as intended */ }
+    if (dataWritable) console.log(`· the data mount is writable. Add ":ro" to it in docker/compose.yaml, so no agent or stack can change the files you leave there.`);
+    else ok(true, `the data mount is read-only (${DATA_HOME})`);
+    const dataHost = process.env.PR_DAEMON_DATA_HOST ?? "";
+    if (dataHost) ok(dataHost === DATA_HOME, `the data mount is at the same path on the host (${dataHost})`,
+      `it is ${dataHost} outside and ${DATA_HOME} in here. Mount it as "${dataHost}:${dataHost}:ro" so a stack's compose file can bind-mount from it.`);
+    const repos = readdirSync(DATA_HOME, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name);
+    console.log(`· repos with data: ${repos.length ? repos.join(", ") : "none yet (make <org>__<repo>/ in it)"}`);
+  }
 
   const host = process.env.PR_DAEMON_WORK_HOST ?? "";
   if (host) {
@@ -499,7 +518,8 @@ async function installService(): Promise<void> {
   // started on an empty state instead would look like it had lost everything.
   const roots = Object.entries({
     PR_DAEMON_CONFIG_HOME: CONFIG_HOME, PR_DAEMON_CREDENTIALS_HOME: CREDENTIALS_HOME, PR_DAEMON_WORK_HOME: WORK_HOME,
-  }).filter(([, v]) => v !== HOME);
+    PR_DAEMON_DATA_HOME: DATA_HOME,
+  }).filter(([k, v]) => v !== (k === "PR_DAEMON_DATA_HOME" ? join(HOME, "data") : HOME));
   // PR_DAEMON_HOME itself too: the roots default to it, so with it set and the
   // roots not, the filter above keeps nothing and the service would start on
   // ~/.pr-daemon instead.

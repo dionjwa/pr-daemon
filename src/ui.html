@@ -384,15 +384,16 @@ name = "your-org/website"</pre>`);
   renderStacks();
 
   const P = S.paths ?? {};
-  // In a container these are three mounts, and which to back up is the whole point.
+  // In a container these are four mounts, and which to back up is the whole point.
   const C = S.container;
-  $("paths").innerHTML = `${C ? `<div class="small" style="margin-bottom:6px">in a container \u00b7 back up <code>${esc(C.config)}</code> and <code>${esc(C.credentials)}</code> (read-only in here) \u00b7 <code>${esc(C.work)}</code> is rebuildable, don't back it up</div>` : ""}<pre style="margin:0;overflow-x:auto">${[
+  $("paths").innerHTML = `${C ? `<div class="small" style="margin-bottom:6px">in a container \u00b7 back up <code>${esc(C.config)}</code>, <code>${esc(C.credentials)}</code> and <code>${esc(C.data)}</code> (the last two read-only in here) \u00b7 <code>${esc(C.work)}</code> is rebuildable, don't back it up</div>` : ""}<pre style="margin:0;overflow-x:auto">${[
     [P.config, "settings: what this page's Config tab edits"],
     [`${P.repos}/<org>__<repo>`, "the cached clone of each repo, fetched once and reused"],
     [`${P.worktrees}/<org>__<repo>/<branch>`, "the checkout the agent works in; your up/down/check commands run here"],
     [`${P.out}/<org>__<repo>/<branch>`, "prompts, agent logs (*.jsonl), PR text, screenshots"],
     [`${P.refs}/<org>__<repo>/<branch>`, "read-only clones of other repos an agent was asked to look at"],
     [`${P.secrets}/<org>__<repo>.env`, "a repo's dev API keys; its path is PR_DAEMON_SECRETS for up, down, check and agents"],
+    [`${P.data}/<org>__<repo>/`, "files you leave for a repo's preview stack (a seed, an export); its path is PR_DAEMON_DATA for up, down, check and agents. Never committed"],
     [P.log, "the service log"],
   ].map(([path, what]) => `${esc(path)}\n    <span class="muted">${esc(what)}</span>`).join("\n")}</pre>`;
 

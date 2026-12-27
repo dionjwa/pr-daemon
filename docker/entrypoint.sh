@@ -15,11 +15,15 @@ USER_NAME=pr-daemon
 CONFIG="${PR_DAEMON_CONFIG_HOME:-/pr-daemon/config}"
 CREDS="${PR_DAEMON_CREDENTIALS_HOME:-/pr-daemon/credentials}"
 WORK="${PR_DAEMON_WORK_HOME:-/pr-daemon/work}"
+DATA="${PR_DAEMON_DATA_HOME:-}"
 
 # ---------------------------------------------------------------- the mounts
 for d in "$CONFIG" "$CREDS" "$WORK"; do
   [ -d "$d" ] || say "WARNING: $d is not a directory. Did the mount get left out of compose.yaml?"
 done
+if [ -n "$DATA" ] && [ ! -d "$DATA" ]; then
+  say "WARNING: the data directory $DATA is not mounted. Only a stack that reads \$PR_DAEMON_DATA needs it."
+fi
 
 # The work directory MUST be at the same path inside the container as it is on
 # the host. A project's `up` runs `docker compose` against the host's daemon,

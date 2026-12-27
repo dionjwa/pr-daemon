@@ -9,8 +9,8 @@ import { join } from "node:path";
 /** Where pr-daemon keeps everything (config.ts re-exports it). */
 export const HOME = process.env.PR_DAEMON_HOME ?? join(homedir(), ".pr-daemon");
 
-// ---------- the three roots ----------
-// One directory on a laptop; three mounts in a container, because they want
+// ---------- the roots ----------
+// One directory on a laptop; four mounts in a container, because they want
 // different treatment. Each defaults to HOME, so a host install is unchanged.
 //
 //   config       config.toml. Small, hand-written, worth backing up. Writable:
@@ -25,9 +25,15 @@ export const HOME = process.env.PR_DAEMON_HOME ?? join(homedir(), ".pr-daemon");
 //                The database belongs here and not with the config: its rows
 //                point at worktrees on this disk, so the two have to be lost
 //                together or neither.
+//   data         <org>__<repo>/: files the owner leaves for a repo's preview
+//                stack (a seed, a fixture, an export), found by its `up` as
+//                $PR_DAEMON_DATA. Backed up, and read-only in a container,
+//                at the SAME path as on the host so a stack's compose file
+//                can bind-mount from it. Defaults to HOME/data.
 export const CONFIG_HOME = process.env.PR_DAEMON_CONFIG_HOME ?? HOME;
 export const CREDENTIALS_HOME = process.env.PR_DAEMON_CREDENTIALS_HOME ?? HOME;
 export const WORK_HOME = process.env.PR_DAEMON_WORK_HOME ?? HOME;
+export const DATA_HOME = process.env.PR_DAEMON_DATA_HOME ?? join(HOME, "data");
 
 // ---------- in a container ----------
 // Preview stacks are started through the Docker socket, so their containers

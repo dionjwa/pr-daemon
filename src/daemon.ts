@@ -18,7 +18,7 @@ import { paths, setupDoc } from "./setup.ts";
 import * as stack from "./stack.ts";
 import { agentPids } from "./agent.ts";
 import { parseTranscript, type Entry } from "./transcript.ts";
-import { asOwner, withSteps, CONFIG_HOME, CREDENTIALS_HOME, formatAmount, formatDuration, ghAuth, inContainer, loginName, notifier, notify, unnotify, WORK_HOME } from "./util.ts";
+import { asOwner, withSteps, CONFIG_HOME, CREDENTIALS_HOME, DATA_HOME, formatAmount, formatDuration, ghAuth, inContainer, loginName, notifier, notify, unnotify, WORK_HOME } from "./util.ts";
 
 const MAX_HOUSEKEEPING = 2;      // teardown/restart jobs at once (no agent, no tokens)
 /** The kinds the `agent` label itself starts, and that removing it cancels: one per issue (build) or PR (adopt). */
@@ -1052,7 +1052,7 @@ export class Daemon {
       configPath: CONFIG_PATH,
       paths: paths(),
       // Which mounts are which, so the page can say what to back up.
-      container: inContainer() ? { config: CONFIG_HOME, credentials: CREDENTIALS_HOME, work: WORK_HOME } : null,
+      container: inContainer() ? { config: CONFIG_HOME, credentials: CREDENTIALS_HOME, data: DATA_HOME, work: WORK_HOME } : null,
       repos: this.cfg.repos.map((r) => r.name),
       label: this.cfg.label,
       github: { actingAs: this.ghUser, allowedUsers: this.allowedNow(), allowedFromConfig: this.cfg.allowedUsers.length > 0,

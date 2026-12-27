@@ -106,7 +106,7 @@ A human always merges.
 - **It can be that one process in a container** (`docker/`, `docs/container.md`),
   and that is the recommended way to run it. The reason is blast radius: on a
   host install an agent can read everything the owner can. In the container the
-  only host things it can reach are **three mounts and the Docker socket**:
+  only host things it can reach are **four mounts and the Docker socket**:
     - **config** (`CONFIG_HOME`): `config.toml`, plus `prompts/` (review
       step prompt files) and `skills/`, which the entrypoint links as the
       container user's `~/.claude/skills` (`SKILLS_HOME`). Writable (the page saves it),
@@ -116,10 +116,18 @@ A human always merges.
       `gh-tokens/<owner>`, `cloudflare-token`, `secrets/<org>__<repo>.env`.
       Mounted **read-only**: pr-daemon never writes any of them, so nothing in
       the container can add or widen a login.
+    - **data** (`DATA_HOME`, default `PR_DAEMON_HOME/data`): `<org>__<repo>/`,
+      files the owner leaves for a repo's stack (a seed, a saved export).
+      `up`/`down`/`check` and agents get the path as `PR_DAEMON_DATA`
+      (`repoFilesEnv()`, with `PR_DAEMON_SECRETS`). Outside every worktree,
+      so never committed. **Read-only**, and at the **same path** inside and
+      outside like the work disk, so a project's compose file can bind-mount
+      from it. Added at the owner's request (superslides used to read a saved
+      file from Downloads).
     - **work** (`WORK_HOME`): `repos/`, `worktrees/`, `out/`, `refs/`,
       `assets/`, `caddy/`, the database and the log.
-  The first two are backed up, the third is not; the **database goes with the
-  work disk**, because its rows name worktrees on it. All three default to
+  Config, credentials and data are backed up, work is not; the **database goes
+  with the work disk**, because its rows name worktrees on it. All four default to
   `PR_DAEMON_HOME`, so a host install is still one directory and nothing about
   it changed. Don't move a path across roots without asking which backup class
   it belongs to.
@@ -358,9 +366,9 @@ A human always merges.
 | `config.ts` | `DEFAULT_TOML` (the documented template), `parseConfig()` with readable errors, atomic save |
 | `web.ts` / `ui.html` / `docs.html` | The localhost API (Host check; writes need `X-PR-Daemon: 1`), the status page, and `GET /docs`: the state machines as mermaid diagrams |
 | `terminal/` | A separate app on the same HTTP server: `/terminal` lists shells, `/terminal/<id>` is one in its own window (xterm.js, served from node_modules). `session.ts`: each session lives in the process (closing a window leaves it running; a headless xterm + serialize addon gives a returning browser the exact screen and scrollback). `auth.ts`: its own password, given to pr-daemon only as an **scrypt hash** (`PR_DAEMON_TERMINAL_PASSWORD_HASH`, written by `just terminal-password` via `hash-password.ts`; no hash = off; the old plain `PR_DAEMON_TERMINAL_PASSWORD` is refused) so the process environment never holds the password, and deleted from `process.env` when the module loads so no child inherits it; the login is an HMAC-signed cookie (Path=/terminal, HttpOnly, SameSite=Strict) with a key made at each start, so a restart or Log out logs everyone out. Every session is **ssh to the host** (`PR_DAEMON_TERMINAL_SSH`, `<you>@host.docker.internal`; unset = off). Never a shell in the container: the owner removed that on purpose. Password auth only, on purpose: no key, `PubkeyAuthentication=no`, no ControlMaster, because anything stored or shared in the container is the agents' too, and the container's whole point is that they can't reach the host (the Docker socket aside). Known hosts: `<work>/terminal-known_hosts`, trust on first use. `ws.ts` is a minimal WebSocket server (no dependency). `pty_helper.py` holds the PTY (Node can't without a native module: stdin/stdout are the terminal, fd 3 carries `rows cols` resizes; stdin EOF hangs up the shell). The upgrade checks Host, **Origin** (loopback or `pageUrl()`: any web page can open a WebSocket to localhost) and the cookie. web.ts is the only file that knows about it |
-| `docker/` | `Dockerfile` (the daemon plus the tools a target repo needs: git, gh, just, docker CLI + compose, node, deno, python, build-essential, chromium, claude), `compose.yaml` (the three mounts, the socket, the capabilities it drops) and `entrypoint.sh` (uid/gid to match the work disk, the socket's group, git's identity, `/etc/hosts`, then drop privileges) |
+| `docker/` | `Dockerfile` (the daemon plus the tools a target repo needs: git, gh, just, docker CLI + compose, node, deno, python, build-essential, chromium, claude), `compose.yaml` (the four mounts, the socket, the capabilities it drops) and `entrypoint.sh` (uid/gid to match the work disk, the socket's group, git's identity, `/etc/hosts`, then drop privileges) |
 | `setup.ts` / `docs/setup.md` | `paths()` (the runtime directories) and `setupDoc()`: the project contract with this machine's real paths and commands filled in, served as plain text at `GET /setup` and printed by `pr-daemon setup` |
-| `util.ts` | `HOME` and the three roots (`CONFIG_HOME` / `CREDENTIALS_HOME` / `WORK_HOME`), amounts/durations, `run`/`sh`/`must`, `cleanEnv`, `ghAuth` / `asOwner` (the per-owner GitHub tokens), and the container's view of the host: `LOCAL_HOST`, `inContainer()`, `viaHost()`, `viaHostCurl()` |
+| `util.ts` | `HOME` and the four roots (`CONFIG_HOME` / `CREDENTIALS_HOME` / `DATA_HOME` / `WORK_HOME`), amounts/durations, `run`/`sh`/`must`, `cleanEnv`, `ghAuth` / `asOwner` (the per-owner GitHub tokens), and the container's view of the host: `LOCAL_HOST`, `inContainer()`, `viaHost()`, `viaHostCurl()` |
 
 The repo's own `justfile` wraps the CLI plus the dev commands; `examples/justfile` is the contract a target project implements.
 
@@ -379,18 +387,19 @@ paused or crashed job keeps its `session_id`, and resuming continues that
 Claude session. On startup, `running` jobs are re-queued.
 
 **Runtime files:** on a host install everything lives in `~/.pr-daemon/`; in a
-container the same tree is split across three mounts by backup class (see the
-decision above), which is what `CONFIG_HOME`, `CREDENTIALS_HOME` and
-`WORK_HOME` in `util.ts` are for. The files: `config.toml`,
+container the same tree is split across four mounts by backup class (see the
+decision above), which is what `CONFIG_HOME`, `CREDENTIALS_HOME`, `DATA_HOME`
+and `WORK_HOME` in `util.ts` are for. The files: `config.toml`,
 `pr-daemon.db`, `pr-daemon.log`, `claude-token` (optional), `gh-tokens/<owner>` and `gh-token`
 (optional: pr-daemon's GitHub logins, see the workflow decision above), `repos/` (cached
 clones), `worktrees/`, `out/` (prompts, agent `*.jsonl` logs, PR text,
 screenshots), `refs/` (read-only clones of other repos an agent was asked to
 look at, one directory per branch), `assets/` (the screenshot branch clone), `secrets/<org>__<repo>.env` (a
 repo's dev API keys, written by the owner: `up`/`down`/`check` and agents get
-its **path** as `PR_DAEMON_SECRETS` when it exists, from `secretsEnv()`; the
+its **path** as `PR_DAEMON_SECRETS` when it exists, from `repoFilesEnv()`; the
 project's `up` reads the keys it wants, pr-daemon never reads the values),
-`caddy/`.
+`data/<org>__<repo>/` (files for the repo's stack, the path as `PR_DAEMON_DATA`;
+the contract is in `docs/setup.md`), `caddy/`.
 
 ## Develop and test
 

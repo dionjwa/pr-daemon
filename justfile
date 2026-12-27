@@ -232,6 +232,9 @@ terminal-password: _ensure_node_modules
 container-up: _container_env
     #!/usr/bin/env bash
     set -euo pipefail
+    # Make the data directory first: Docker would create a missing one as root.
+    data="$(sed -n 's/^PR_DAEMON_DATA=//p' docker/.env | head -1)"
+    if [ -n "$data" ]; then mkdir -p "$data"; fi
     {{ COMPOSE }} up -d
     echo -e "✅ running. Status page: {{ green }}http://localhost:$(sed -n 's/^PR_DAEMON_PORT=//p' docker/.env | head -1 || echo 7377){{ normal }}"
     echo -e "   check it over: {{ cyan }}just container-doctor{{ normal }}   ·   logs: {{ cyan }}just container-logs{{ normal }}"
@@ -262,9 +265,10 @@ _container_env:
     set -euo pipefail
     if [ ! -f docker/.env ]; then
       cp docker/.env.example docker/.env
-      echo -e "📝 wrote {{ bold }}docker/.env{{ normal }} from the example. Set these three before starting:"
+      echo -e "📝 wrote {{ bold }}docker/.env{{ normal }} from the example. Set these four before starting:"
       echo -e "     {{ cyan }}PR_DAEMON_CONFIG_DIR{{ normal }}        config.toml lives here (backed up)"
       echo -e "     {{ cyan }}PR_DAEMON_CREDENTIALS_DIR{{ normal }}   the tokens live here (backed up, mounted read-only)"
+      echo -e "     {{ cyan }}PR_DAEMON_DATA{{ normal }}              files you leave for a repo's stack (backed up, mounted read-only)"
       echo -e "     {{ cyan }}PR_DAEMON_WORK{{ normal }}              the work disk: clones and worktrees (not backed up)"
       echo -e "   then: {{ cyan }}just container-build && just container-up{{ normal }}"
       exit 1

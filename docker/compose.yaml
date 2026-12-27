@@ -31,6 +31,8 @@ services:
       # What the work mount is on the host. The entrypoint compares the two and
       # complains if an edit ever makes them differ.
       PR_DAEMON_WORK_HOST: ${PR_DAEMON_WORK}
+      PR_DAEMON_DATA_HOME: ${PR_DAEMON_DATA:?set PR_DAEMON_DATA in docker/.env}
+      PR_DAEMON_DATA_HOST: ${PR_DAEMON_DATA}
       # Inside here, "localhost" is this container. The stacks and Caddy are on
       # the host, reachable at Docker's host-gateway.
       PR_DAEMON_LOCAL_HOST: host.docker.internal
@@ -77,7 +79,14 @@ services:
       #    place in both namespaces or the stack comes up with empty mounts.
       - ${PR_DAEMON_WORK}:${PR_DAEMON_WORK}
 
-      # 4. The Docker socket: preview stacks and the preview proxy are the
+      # 4. Data: <org>__<repo>/ holds files you leave for a repo's preview
+      #    stack (a seed, a fixture, an export). Its `up` gets the path as
+      #    $PR_DAEMON_DATA. Back this up. Read-only, so nothing in here can
+      #    change them, and at the same path on both sides, like the work disk,
+      #    so a stack's compose file can bind-mount from it.
+      - ${PR_DAEMON_DATA}:${PR_DAEMON_DATA}:ro
+
+      # 5. The Docker socket: preview stacks and the preview proxy are the
       #    host's containers, started from in here. This is the one mount that
       #    is equivalent to root on the host — docs/container.md says what that
       #    means and what to do if you don't want it.

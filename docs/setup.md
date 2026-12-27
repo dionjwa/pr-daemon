@@ -236,6 +236,9 @@ Either way works:
             look at; deliberately outside the worktree
         {{SECRETS}}/<org>__<repo>.env
             the repository's dev secrets (see below); one file for every branch
+        {{DATA}}/<org>__<repo>/
+            files the owner leaves for the stack (see below); one directory
+            for every branch
 
   Nothing stops you opening those directories, reading them, or running git in
   them — they are normal checkouts. Leave them where they are, though: the
@@ -255,6 +258,31 @@ Either way works:
         done
 
   Never echo a value, and never write one into the worktree.
+- **Data files from the owner:** some stacks want a file that is not in the
+  repository: a database seed, a saved export to import, a fixture too large
+  or too private to commit. The owner puts it in `{{DATA}}/<org>__<repo>/`,
+  outside every checkout, so it can never be committed. When that directory
+  exists, `up`, `down`, `check` and the agents get its **path** as
+  `PR_DAEMON_DATA`. It is read-only (in a container it is mounted `:ro`),
+  and it is at the same path for the host's Docker, so a compose file can
+  bind-mount from it. Make it optional: with no variable or no file, `up`
+  does what it did before.
+
+        d="${PR_DAEMON_DATA:-}"
+        if [ -n "$d" ] && [ -f "$d/seed.json" ]; then
+            echo "importing $d/seed.json" >&2
+            ./scripts/import-seed "$d/seed.json"    # read it; never copy it into the worktree
+        fi
+
+  In a compose file, mount it read-only, and use a default so the file still
+  works without it (add `.no-data/` to `.gitignore`):
+
+        volumes:
+          - ${PR_DAEMON_DATA:-./.no-data}:/seed:ro
+
+  Apply the file once per stack (for example, when the database is new), not
+  on every `up`: `up` runs again on each restart. Write down in the project's
+  README which file names `up` looks for.
 - A normal developer environment: your login shell's PATH, Docker, etc. `CI` is
   **not** set, deliberately.
 - No TTY, no interactive prompts, no browser.
@@ -285,6 +313,8 @@ Then start a second branch's stack at the same time and confirm both answer.
 - [ ] if previews are on: the app uses `PR_DAEMON_PUBLIC_URL` as its origin, every
       backend the browser calls is declared with `PR_DAEMON_ROUTE` and reached at
       its public service URL, and the public URL works in a browser with a clean console
+- [ ] if the stack uses owner files: `up` reads them from `PR_DAEMON_DATA`, works
+      without them, and never copies them into the worktree
 - [ ] the repo is listed in {{CONFIG_PATH}} as a `[[repos]]` block
 - [ ] `pr-daemon doctor` is all ✓
 

@@ -249,6 +249,19 @@ chmod 600 ~/.pr-daemon/secrets/your-org__your-repo.env
 from it ([the setup page](docs/setup.md) has the snippet). pr-daemon never
 reads the values itself.
 
+**Files the stack needs** that are not in the repo (a database seed, a saved
+export to import) go in one directory per repo, also outside every checkout,
+so they are never committed:
+
+```bash
+mkdir -p ~/.pr-daemon/data/your-org__your-repo   # in a container: $PR_DAEMON_DATA/your-org__your-repo
+cp ~/Downloads/seed.json ~/.pr-daemon/data/your-org__your-repo/
+```
+
+`up` gets that directory's path as `PR_DAEMON_DATA` and decides what to do
+with the files in it ([the setup page](docs/setup.md) has the snippet). Then
+press Restart on the branch's stack, so its `up` runs again.
+
 Two branches' stacks must be able to run at the same time, so derive ports and
 container names from the branch name. Try your commands yourself on a branch
 before letting an agent loose on them.
@@ -295,12 +308,13 @@ just container-up                    # starts now, and whenever Docker starts
 just container-doctor                # every line should be ✓
 ```
 
-Three mounts go in, and nothing else of your machine:
+Four mounts go in, and nothing else of your machine:
 
 | | What | Back it up? |
 |---|---|---|
 | `PR_DAEMON_CONFIG_DIR` | `config.toml` | **yes** |
 | `PR_DAEMON_CREDENTIALS_DIR` | the tokens and each repo's dev secrets, **read-only** | **yes**, encrypted |
+| `PR_DAEMON_DATA` | files you leave for each repo's stack, **read-only** | **yes** |
 | `PR_DAEMON_WORK` | clones, worktrees, agent logs, the database | **no** — rebuildable |
 
 plus the Docker socket, because a preview stack is `docker compose up`. That
@@ -823,13 +837,14 @@ installed service after changing the code), `just db`, `just contract`.
   out/<org>__<repo>/42-…/           prompts, agent logs (*.jsonl), PR text, screenshots
   refs/<org>__<repo>/42-…/          read-only clones of other repos the agent was asked to look at
   secrets/<org>__<repo>.env         optional: the repo's dev API keys; up gets the path as PR_DAEMON_SECRETS
+  data/<org>__<repo>/               optional: files for the repo's stack (a seed, an export); up gets the path as PR_DAEMON_DATA
   caddy/                            the generated Caddy config, its log, and certificates (binary mode)
 ```
 
-In a container these are three mounts rather than one directory — config,
-credentials (read-only) and the work disk — set by `PR_DAEMON_CONFIG_HOME`,
-`PR_DAEMON_CREDENTIALS_HOME` and `PR_DAEMON_WORK_HOME`. Each falls back to
-`PR_DAEMON_HOME`, so a host install stays exactly as above. The status page
+In a container these are four mounts rather than one directory — config,
+credentials (read-only), data (read-only) and the work disk — set by
+`PR_DAEMON_CONFIG_HOME`, `PR_DAEMON_CREDENTIALS_HOME`, `PR_DAEMON_DATA_HOME`
+and `PR_DAEMON_WORK_HOME`. Each falls back to `PR_DAEMON_HOME`, so a host install stays exactly as above. The status page
 says which is which, and what to back up.
 
 These are ordinary files and ordinary git checkouts: open a worktree, read it,
@@ -892,7 +907,7 @@ it at one.
   you can. The prompts tell it not to; nothing technically stops it. Two things
   narrow it, and they are worth doing in this order: **run it in a container**
   ([above](#or-run-it-in-a-container-recommended-once-it-works)), so the only
-  files it can reach are the three mounts, and give it a GitHub login limited
+  files it can reach are the four mounts, and give it a GitHub login limited
   to the repos you watch — a fine-grained token per owner in `gh-tokens/` (see
   [below](#letting-agents-edit-workflows)) replaces your `gh` login for
   pr-daemon, its agents and your project's commands. A dedicated user or a VM

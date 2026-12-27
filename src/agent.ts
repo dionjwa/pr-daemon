@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { CREDENTIALS_HOME, secretsEnv } from "./config.ts";
+import { CREDENTIALS_HOME, repoFilesEnv } from "./config.ts";
 import { cleanEnv } from "./util.ts";
 
 // ---------- Claude's login ----------
@@ -45,7 +45,7 @@ export function parseClaudeToken(text: string): string {
  */
 export function claudeEnv(cwd = "", extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const { token } = claudeAuth();
-  return cleanEnv({ ...(cwd ? secretsEnv(cwd) : {}), ...extra, ...(token ? { [CLAUDE_TOKEN_ENV]: token } : {}) });
+  return cleanEnv({ ...(cwd ? repoFilesEnv(cwd) : {}), ...extra, ...(token ? { [CLAUDE_TOKEN_ENV]: token } : {}) });
 }
 
 export interface Usage { input: number; output: number; cache_create: number; cache_read: number }

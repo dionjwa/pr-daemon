@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
-import { CONFIG_HOME, CREDENTIALS_HOME, HOME, WORK_HOME, parseAmount, parseDuration } from "./util.ts";
+import { CONFIG_HOME, CREDENTIALS_HOME, DATA_HOME, HOME, WORK_HOME, parseAmount, parseDuration } from "./util.ts";
 
-export { CONFIG_HOME, CREDENTIALS_HOME, HOME, WORK_HOME };
+export { CONFIG_HOME, CREDENTIALS_HOME, DATA_HOME, HOME, WORK_HOME };
 
 /** The login every workflow's GITHUB_TOKEN acts as (gh.ts re-exports it). */
 export const ACTIONS_BOT = "github-actions[bot]";
@@ -22,22 +22,40 @@ export const CONFIG_PATH = process.env.PR_DAEMON_CONFIG ?? join(CONFIG_HOME, "co
  * are on the read-only credentials mount. Pure.
  */
 export function secretsFor(worktree: string, work = WORK_HOME, credentials = CREDENTIALS_HOME): string {
-  const root = resolve(work, "worktrees") + sep;
-  const abs = resolve(worktree) + sep;
-  if (!abs.startsWith(root)) return "";
-  const repo = abs.slice(root.length).split(sep)[0];
+  const repo = repoOf(worktree, work);
   return repo ? join(credentials, "secrets", `${repo}.env`) : "";
 }
 
 /**
- * `PR_DAEMON_SECRETS=<that file>` when it exists, for the stack commands and
- * the agents in that worktree. The path only, never the values: the project's
- * `up` reads the keys it wants from it, so nothing else in the file reaches
- * the stack, and an agent re-running `up` finds the same file.
+ * A repo's data directory, `<data>/<org>__<repo>/`: files the owner leaves for
+ * the preview stack (a seed, a fixture, an export), outside every checkout so
+ * nothing can commit them. "" for a directory that isn't one of pr-daemon's
+ * worktrees. Pure.
  */
-export function secretsEnv(worktree: string): Record<string, string> {
-  const f = secretsFor(worktree);
-  return f && existsSync(f) ? { PR_DAEMON_SECRETS: f } : {};
+export function dataFor(worktree: string, work = WORK_HOME, data = DATA_HOME): string {
+  const repo = repoOf(worktree, work);
+  return repo ? join(data, repo) : "";
+}
+
+/** `<org>__<repo>` from a path under `<work>/worktrees/`, or "". */
+function repoOf(worktree: string, work: string): string {
+  const root = resolve(work, "worktrees") + sep;
+  const abs = resolve(worktree) + sep;
+  return abs.startsWith(root) ? abs.slice(root.length).split(sep)[0] : "";
+}
+
+/**
+ * The repo's files, as paths, for the stack commands and the agents in that
+ * worktree: `PR_DAEMON_SECRETS=<env file>` and `PR_DAEMON_DATA=<directory>`,
+ * each only when it exists. Paths only, never contents: the project's `up`
+ * reads what it wants, and an agent re-running `up` finds the same files.
+ */
+export function repoFilesEnv(worktree: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  const f = secretsFor(worktree), d = dataFor(worktree);
+  if (f && existsSync(f)) env.PR_DAEMON_SECRETS = f;
+  if (d && existsSync(d)) env.PR_DAEMON_DATA = d;
+  return env;
 }
 
 export interface RepoConfig {

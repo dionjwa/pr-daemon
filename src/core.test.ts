@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asOwner, ghTokenFile, VIEWER, parseAmount, parseDuration, formatAmount, run, sh, sleep, step, viaHost, withSteps } from "./util.ts";
-import { DEFAULT_STEPS, DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, secretsFor, setTopLevel, stepPromptKind, stepsFor } from "./config.ts";
+import { DEFAULT_STEPS, DEFAULT_TOML, HOME, NOTICE_KINDS, parseConfig, dataFor, secretsFor, setTopLevel, stepPromptKind, stepsFor } from "./config.ts";
 import { buildDiscussion, issueForPr, missingSkills, refsNote, render, restart, reviewWantsRevise, section, skillsNote, workflowsNote, type Ctx } from "./pipeline.ts";
 import { AGENT_KINDS, openDb, PRIORITY, Store } from "./db.ts";
 import { gate, windowState } from "./budget.ts";
@@ -541,6 +541,15 @@ test("a repo's dev secrets are one file per repo, shared by its branches", () =>
   // the read-only credentials mount, so the two roots are not the same place.
   assert.equal(secretsFor("/work/worktrees/org__repo/42-thing", "/work", "/creds"), "/creds/secrets/org__repo.env");
   assert.equal(secretsFor("/creds/worktrees/org__repo/42-thing", "/work", "/creds"), "");
+});
+
+test("a repo's data directory is one per repo, outside every worktree", () => {
+  const home = "/home/u/.pr-daemon";
+  assert.equal(dataFor(`${home}/worktrees/org__repo/42-thing`, home, `${home}/data`), `${home}/data/org__repo`);
+  assert.equal(dataFor(`${home}/worktrees/org__repo/feat/nested`, home, `${home}/data`), `${home}/data/org__repo`);
+  assert.equal(dataFor("/tmp/somewhere-else", home, `${home}/data`), "");
+  // In a container the data mount is its own root, at the host's path.
+  assert.equal(dataFor("/work/worktrees/org__repo/42-thing", "/work", "/Users/u/pr-data"), "/Users/u/pr-data/org__repo");
 });
 
 test("a reference repo's clone lands outside the worktree", () => {
