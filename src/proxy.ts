@@ -138,6 +138,9 @@ export const CHECK_BODY = "pr-daemon: the preview proxy is working.\n";
 /** Where that body is served even when pr-daemon.<domain> is the status page: no login, so `doctor` can fetch it. */
 export const CHECK_PATH = "/proxy-check";
 
+/** The status page's paths served with no login: the project contract (GET /setup), which agents fetch and which holds no secrets. */
+export const OPEN_PATHS = ["/setup"];
+
 /** Caddy's own log: rolled by size, so it can't grow without bound. */
 export const CADDY_LOG = join(CADDY_DIR, "caddy.log");
 
@@ -168,9 +171,12 @@ export function caddyConfig(cfg: Config, stacks: Stack[], mode: ProxyMode): obje
     // run on this machine, so it is never served without one. The check stays
     // open at its own path. web.ts only answers a local Host, so it gets one.
     routes.push({ match: [{ host: [self], path: [CHECK_PATH] }], handle: [check], terminal: true });
+    const page = proxyTo(`http://127.0.0.1:${cfg.port}`, mode, true, SELF_HOST);
+    // The setup instructions are for agents, which have no password. GET only.
+    routes.push({ match: [{ host: [self], path: OPEN_PATHS, method: ["GET", "HEAD"] }], handle: [page], terminal: true });
     const auth = { handler: "authentication", providers: { http_basic: {
       accounts: [{ username: p.pageUser, password: p.pagePasswordHash }], hash: { algorithm: "bcrypt" }, realm: "pr-daemon" } } };
-    routes.push({ match: [{ host: [self] }], handle: [auth, proxyTo(`http://127.0.0.1:${cfg.port}`, mode, true, SELF_HOST)], terminal: true });
+    routes.push({ match: [{ host: [self] }], handle: [auth, page], terminal: true });
   } else {
     routes.push({ match: [{ host: [self] }], handle: [check], terminal: true });
   }

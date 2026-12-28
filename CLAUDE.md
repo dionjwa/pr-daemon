@@ -179,7 +179,7 @@ A human always merges.
   `https://pr-daemon.<domain>` behind Caddy basic auth when `[preview]
   page_user` and `page_password_hash` (bcrypt, from `caddy hash-password`)
   are both set. Never online without the login: the page edits config.toml,
-  whose commands run here. Caddy sends web.ts a local Host, so its Host check
+  whose commands run here. The one exception is `GET /setup` (`proxy.OPEN_PATHS`), the project contract agents fetch. Caddy sends web.ts a local Host, so its Host check
   stays as it is. Vanilla HTML in `src/ui.html`, no
   framework, no build, **no `alert`/`confirm` dialogs** (click twice to
   confirm). Three tabs, routed off `location.hash`: Status, Setup (who it acts as, how to use it, the line to

@@ -111,7 +111,7 @@ test("budget window, per-issue cap, and when it frees up", () => {
   assert.equal(!g2.ok && g2.needsHuman, false);
 });
 
-import { adminAddress, caddyConfig, CADDY_LOG, CHECK_BODY, CHECK_PATH, hostLabel, pageUrl, publicEnv, publicUrl, serviceUrl } from "./proxy.ts";
+import { adminAddress, caddyConfig, CADDY_LOG, CHECK_BODY, CHECK_PATH, hostLabel, OPEN_PATHS, pageUrl, publicEnv, publicUrl, serviceUrl } from "./proxy.ts";
 import { parseUp, poolHint, stackState } from "./stack.ts";
 import { stackWhere, withNetworks } from "./pipeline.ts";
 import type { Stack } from "./db.ts";
@@ -207,10 +207,14 @@ test("caddy config: the status page behind a login, and a log that can't grow fo
   const hash = "$2a$14$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const cfg = parseConfig(`[preview]\ndomain = "p.example.com"\npage_user = "me"\npage_password_hash = "${hash}"`);
   const c = caddyConfig(cfg, [], "binary") as any;
-  const [check, page, fallback] = c.apps.http.servers.previews.routes;
+  const [check, setup, page, fallback] = c.apps.http.servers.previews.routes;
   // The check stays open at its own path, so doctor needs no password.
   assert.deepEqual(check.match, [{ host: ["pr-daemon.p.example.com"], path: [CHECK_PATH] }]);
   assert.equal(check.handle[0].body, CHECK_BODY);
+  // The setup instructions are open too (agents have no password), GET only, straight to the page.
+  assert.deepEqual(setup.match, [{ host: ["pr-daemon.p.example.com"], path: OPEN_PATHS, method: ["GET", "HEAD"] }]);
+  assert.equal(setup.handle.length, 1);
+  assert.equal(setup.handle[0].upstreams[0].dial, `127.0.0.1:${cfg.port}`);
   // Everything else on that host asks for the login before it reaches the page, with a Host web.ts accepts.
   assert.deepEqual(page.match, [{ host: ["pr-daemon.p.example.com"] }]);
   assert.equal(page.handle[0].handler, "authentication");
