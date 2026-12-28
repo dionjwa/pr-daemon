@@ -1,7 +1,7 @@
 // The single long-running process: polls GitHub, queues jobs, runs them under
 // the token budget, watches stacks, and serves the status page.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { accessSync, constants as fsc, existsSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { gate, issueUsed, windowState } from "./budget.ts";
@@ -1236,6 +1236,7 @@ export class Daemon {
       paths: paths(),
       // Which mounts are which, so the page can say what to back up.
       container: inContainer() ? { config: CONFIG_HOME, credentials: CREDENTIALS_HOME, data: DATA_HOME, work: WORK_HOME } : null,
+      data: dataFolder(this.cfg.repos.map((r) => r.name)),
       repos: this.cfg.repos.map((r) => r.name),
       label: this.cfg.label,
       github: { actingAs: this.ghUser, allowedUsers: this.allowedNow(), allowedFromConfig: this.cfg.allowedUsers.length > 0,
@@ -1271,4 +1272,23 @@ export class Daemon {
       events: this.store.events(120),
     };
   }
+}
+
+/**
+ * The data folder, for the Setup tab: where it is in here, where it is on the
+ * host (the same path in a container, by design), whether it is there and
+ * read-only, and each configured repo's own directory in it.
+ */
+function dataFolder(repos: string[]) {
+  const here = DATA_HOME;
+  const host = inContainer() ? process.env.PR_DAEMON_DATA_HOST ?? "" : here;
+  let readOnly = false;
+  if (existsSync(here)) { try { accessSync(here, fsc.W_OK); } catch { readOnly = true; } }
+  return {
+    here, host, mounted: existsSync(here), readOnly,
+    repos: repos.map((name) => {
+      const dir = `${here}/${name.replace("/", "__")}`;
+      return { name, dir, exists: existsSync(dir) };
+    }),
+  };
 }

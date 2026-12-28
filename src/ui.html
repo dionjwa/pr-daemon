@@ -309,6 +309,10 @@
     </div>
   </section>
   <section>
+    <h2>Files for a repo's stack</h2>
+    <div class="pad small" id="data-files"></div>
+  </section>
+  <section>
     <h2>Notifications on this machine</h2>
     <div class="pad small">
       <p style="margin-top:0">You get one when the agent stops and the next move is yours: a PR is ready (after the build, the
@@ -453,6 +457,7 @@ name = "your-org/website"</pre>`);
 
   renderStacks();
 
+  renderDataFiles();
   const P = S.paths ?? {};
   // In a container these are four mounts, and which to back up is the whole point.
   const C = S.container;
@@ -801,6 +806,27 @@ $("notify-test").onclick = async () => {
 };
 
 // ---------- setup tab ----------
+// The data folder: files the owner leaves for a repo's preview stack (a seed, a
+// saved export). Its `up` gets the repo's directory as $PR_DAEMON_DATA.
+function renderDataFiles() {
+  const D = S.data;
+  if (!D) return;
+  const inC = !!S.container;
+  const rows = [
+    ["On this computer (host)", D.host ? `<code>${esc(D.host)}</code>` : `<span class="muted">unknown: set PR_DAEMON_DATA in docker/.env</span>`],
+    ...(inC ? [["In the container", `<code>${esc(D.here)}</code> \u2014 the same path, so a compose file can bind-mount from it`]] : []),
+    ["Mounted", inC ? (D.mounted ? (D.readOnly ? "yes, read-only" : "yes, but writable: add <code>:ro</code> in docker/compose.yaml") : "no: set PR_DAEMON_DATA in docker/.env, then <code>just container-restart</code>") : "not a mount: a folder on this machine"],
+  ];
+  const repos = D.repos.map((r) => `<li><code>${esc(r.dir)}</code> ${r.exists ? "\u2713" : `<span class="muted">(not made yet)</span>`}</li>`).join("");
+  $("data-files").innerHTML = `<p style="margin-top:0">Put a file a stack needs but the repo must not hold (a database seed, a saved export) in the repo's own directory here.
+    It is outside every checkout, so it is never committed, and agents and stacks can only read it.
+    The repo's <code>up</code>, <code>down</code>, <code>check</code> and its agents get that directory as <code>$PR_DAEMON_DATA</code>; press Restart on a stack so its <code>up</code> sees a new file.</p>
+    <table class="kv">${rows.map(([k, v]) => `<tr><td class="muted" style="padding-right:12px">${k}</td><td>${v}</td></tr>`).join("")}</table>
+    ${repos ? `<p>One directory per repo:</p><ul style="margin:0">${repos}</ul>` : ""}
+    <p>Copy a file in from the host:</p>
+    <pre class="paste">mkdir -p "${esc(D.host || D.here)}/&lt;org&gt;__&lt;repo&gt;"
+cp &lt;file&gt; "${esc(D.host || D.here)}/&lt;org&gt;__&lt;repo&gt;/"</pre>`;
+}
 // location.origin, so the line always names the host and port you reached this
 // page on: change `port` in the config and the pasted URL follows.
 const setupUrl = () => `${location.origin}/setup`;
