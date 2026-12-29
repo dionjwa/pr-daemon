@@ -198,10 +198,6 @@ export class Store {
     this.db.prepare("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
-  del(key: string): void {
-    this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
-  }
-
   /** Every kv row whose key starts with `prefix`, keyed by the rest of the key. */
   kvPrefixed(prefix: string): Record<string, string> {
     const rows = this.db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?").all(prefix.length, prefix) as { key: string; value: string }[];
@@ -260,12 +256,6 @@ export class Store {
     return this.db.prepare(`SELECT * FROM jobs WHERE state != 'ignored' OR created_at > ? ORDER BY
       CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, id DESC LIMIT ?`)
       .all(Date.now() - 86400e3, limit) as unknown as Job[];
-  }
-  /** Every job (ignored ones too) on these issue/PR numbers or branches of a repo, oldest first. */
-  jobsFor(repo: string, numbers: number[], branches: string[]): Job[] {
-    const ns = numbers.filter((n) => n > 0), bs = branches.filter(Boolean);
-    return this.db.prepare(`SELECT * FROM jobs WHERE repo = ? AND state != 'ignored' AND (number IN (${ns.map(() => "?").join(",") || "NULL"})
-      OR branch IN (${bs.map(() => "?").join(",") || "NULL"})) ORDER BY id`).all(repo, ...ns, ...bs) as unknown as Job[];
   }
   /** Runnable jobs, best first (PRIORITY, as SQL). */
   runnable(now = Date.now()): Job[] {

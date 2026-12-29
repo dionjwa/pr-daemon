@@ -88,23 +88,6 @@ export function serve(d: Daemon): void {
       const tx = /^\/api\/jobs\/(\d+)\/transcript$/.exec(url.pathname);
       if (m === "GET" && tx) return send(res, 200, d.transcript(Number(tx[1]), Number(url.searchParams.get("from") ?? 0)));
 
-      // Chat with the agent from the page (chat.ts): a new issue, a message, Build it, and the conversation.
-      if (m === "GET" && url.pathname === "/api/threads") return send(res, 200, { threads: d.threads() });
-      if (m === "GET" && url.pathname === "/api/thread") return send(res, 200, d.thread(String(url.searchParams.get("repo")), Number(url.searchParams.get("n"))));
-      const chat = /^\/api\/thread\/(new|message|build|withdraw)$/.exec(url.pathname);
-      if (m === "POST" && chat) {
-        const b = await body(req);
-        try {
-          if (chat[1] === "new") return send(res, 200, await d.newIssue({ repo: String(b.repo ?? ""), title: String(b.title ?? ""), body: String(b.body ?? ""), build: !!b.build }));
-          if (chat[1] === "withdraw") return send(res, 200, d.withdraw(String(b.repo), Number(b.n), b.job ? Number(b.job) : undefined));
-          if (chat[1] === "message") {
-            if (!String(b.text ?? "").trim()) throw new Error("the message is empty");
-            await d.sendMessage(String(b.repo), Number(b.n), String(b.text));
-          } else await d.buildIssue(String(b.repo), Number(b.n));
-          return send(res, 200, { ok: true });
-        } catch (e) { return send(res, 400, { error: (e as Error).message }); }
-      }
-
       const job = /^\/api\/jobs\/(\d+)\/(cancel|resume|retry)$/.exec(url.pathname);
       if (m === "POST" && job) { d[job[2] as "cancel" | "resume" | "retry"](Number(job[1])); return send(res, 200, { ok: true }); }
 

@@ -500,16 +500,6 @@ export async function review(repo: string, n: number, bodyFile: string): Promise
   commented(repo, n, reviews.at(-1)?.html_url);
 }
 
-/** A new issue, written by the owner on the status page. Returns its number. */
-export async function createIssue(repo: string, title: string, body: string): Promise<{ number: number; html_url: string }> {
-  return JSON.parse(await must("gh", ["api", "-X", "POST", `repos/${repo}/issues`, "--input", "-"], { input: JSON.stringify({ title, body }) }));
-}
-
-/** Add one label. The `labeled` event this makes is what the poll acts on. */
-export async function addLabel(repo: string, n: number, label: string): Promise<void> {
-  await must("gh", ["api", "-X", "POST", `repos/${repo}/issues/${n}/labels`, "-f", `labels[]=${label}`]);
-}
-
 export async function ensureLabels(repo: string, label: string): Promise<void> {
   const labels: [string, string, string][] = [
     [label, "5319e7", "An agent builds this issue (pr-daemon)"],

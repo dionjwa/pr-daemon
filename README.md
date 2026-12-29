@@ -65,7 +65,6 @@ and **http://localhost:7377/docs** draws the whole thing as state machines (see 
 | You do | pr-daemon does |
 |---|---|
 | Open an issue and describe the feature. | — |
-| Or do it all on the status page: **Chat → New feature**. Write the idea, then **Discuss first** or **Build now**. | Makes the issue as you. Then you talk to the agent on the page and watch it work live: no comment to write, no wait for the poll. See [Chat](#the-status-page). |
 | Want to talk it through first? Comment on the **issue**: `/pr-daemon how would this fit with the editor?` | An agent reads the issue, the conversation and the code, and replies on the issue. It changes nothing. Each new `/pr-daemon` comment continues the same conversation. When you're happy, add the **`agent`** label: the build gets the conversation too, so what you agreed is what it builds. Once the issue has a PR, the same comment revises that PR instead. |
 | Add the **`agent`** label. | Within a minute: labels it `agent:working` and comments with the branch. Then it decides whether the work needs your app running, labels it **`agent:stack`** or **`agent:ci-only`**, and comments why. See [Stack or CI only](#stack-or-ci-only). |
 | Know the answer already? Add **`agent:ci-only`** (no stack, your CI is the test) or **`agent:stack`** with the `agent` label. | Uses yours and doesn't ask. Swap it on the PR later to start or stop the stack. |
@@ -588,21 +587,6 @@ http://localhost:7377. It's only reachable from your own machine.
   needed for notifications on this machine and can send a test one. Beside
   the config editor, a checkbox for each kind of notice turns it off or on
   (saved in the config file as `notify_on`).
-- **Chat** (the second tab): talk to the agent without GitHub. Each
-  conversation is one issue or PR. **New feature** makes the issue (as you)
-  and starts a discussion, or a build at once. Your message goes straight to
-  the agent: on an issue with no PR it discusses (reads the code, changes
-  nothing); on a PR it changes the code in the builder's own session, runs the
-  check and pushes. You see each run live, tool calls included. **Build it**
-  adds the `agent` label, and the builder gets the whole conversation. While
-  the agent works, a new message waits and goes in as its next turn (several
-  become one). Changed your mind? **Stop and edit** stops the run and puts
-  your message back in the box, to edit or delete; the agent's next turn
-  starts from before it (**Edit** does the same for a message still waiting).
-  Your messages stay on the page; the agent's replies are also
-  posted on GitHub. Each issue and PR row on the Status tab has a **chat**
-  link. The page fits a phone, so you can steer from there through the
-  [public status page](#the-status-page-from-anywhere-optional).
 - **Terminal** (`/terminal`, linked in the top bar): shells on this machine
   (in the container, when it runs in one), in the browser. It has its own
   password: run `just terminal-password`. It asks for the password (at least

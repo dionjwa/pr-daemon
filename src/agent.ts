@@ -70,12 +70,6 @@ export interface AgentOptions {
   logFile: string;
   /** Resume this Claude session instead of starting a new one. */
   resume?: string;
-  /**
-   * With `resume`: continue in a NEW session that starts as a copy of it, so
-   * the resumed one stays as it was. A run that is stopped (the owner takes
-   * their message back to edit it) then leaves no trace in the conversation.
-   */
-  fork?: boolean;
   model?: string;
   maxTurns: number;
   stallMs: number;
@@ -125,11 +119,10 @@ export function stderrError(stderr: string): string {
 }
 
 export function startAgent(o: AgentOptions): AgentRun {
-  const sessionId = o.resume && !o.fork ? o.resume : randomUUID();
+  const sessionId = o.resume ?? randomUUID();
   const args = ["-p", o.prompt, "--permission-mode", "bypassPermissions", "--output-format", "stream-json", "--verbose",
     "--max-turns", String(o.maxTurns)];
-  // --session-id first: agentPids() takes the first session flag as the run's own.
-  args.push(...(!o.resume ? ["--session-id", sessionId] : o.fork ? ["--session-id", sessionId, "--resume", o.resume, "--fork-session"] : ["--resume", o.resume]));
+  args.push(...(o.resume ? ["--resume", o.resume] : ["--session-id", sessionId]));
   if (o.model) args.push("--model", o.model);
 
   const child = spawn("claude", args, { cwd: o.cwd, env: claudeEnv(o.cwd, o.env), stdio: ["ignore", "pipe", "pipe"] });

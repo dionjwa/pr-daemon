@@ -33,7 +33,7 @@
   button.confirm { background: var(--bad); border-color: var(--bad); color: #fff; }
   button.copy { font-size: 11px; padding: 0 7px; margin-left: 6px; vertical-align: 1px; color: var(--ink-2); }
   .reason, .tx .end, .tx pre { user-select: text; cursor: text; }
-  main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; display: grid; gap: 18px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--ink-2); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
   .pad { padding: 14px 16px; }
@@ -144,48 +144,12 @@
   ul.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   ul.checks li { display: grid; grid-template-columns: 1.4em 1fr; }
   .who { margin-bottom: 10px; padding: 8px 10px; border-left: 3px solid currentColor; }
-  /* Chat: one column, the newest at the bottom, the message box stuck to the
-     bottom of the screen. Sized for a phone first. */
-  #view-chat { max-width: 900px; }
-  #chat-thread { overflow: visible; }
-  a.thread { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); color: var(--ink); }
-  a.thread:last-child { border-bottom: 0; }
-  a.thread:hover { background: color-mix(in srgb, var(--chip) 60%, transparent); text-decoration: none; }
-  a.thread > span:last-child { text-align: right; white-space: nowrap; }
-  .chat-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
-  .turn { display: grid; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-  .me { justify-self: end; max-width: 85%; padding: 8px 12px; border-radius: 12px 12px 2px 12px; white-space: pre-wrap; word-break: break-word;
-    background: color-mix(in srgb, var(--accent) 14%, var(--panel)); user-select: text; }
-  .me .small { margin-top: 2px; }
-  .me.waiting { opacity: .7; border: 1px dashed var(--accent); }
-  .me.withdrawn { opacity: .45; }
-  .me button { margin-top: 4px; padding: 1px 8px; font-size: 12px; }
-  .card-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 13px; }
-  .card-head .actions { margin-left: auto; }
-  #chat-thread .tx { max-height: none; border-radius: 8px; }
-  .composer { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--line); }
-  .composer textarea, .form input, .form select, .form textarea { font: inherit; font-size: 16px; padding: 8px 10px; border: 1px solid var(--line);
-    border-radius: 8px; background: var(--bg); color: var(--ink); }
-  .composer textarea { flex: 1; min-height: 44px; max-height: 40vh; resize: vertical; }
-  .composer button { min-height: 44px; }
-  .form { display: grid; gap: 10px; padding: 14px 16px; }
-  .form label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-2); }
-  .form textarea { min-height: 160px; resize: vertical; }
-  @media (max-width: 640px) {
-    header { padding: 8px 10px; gap: 6px; } header h1 { font-size: 15px; }
-    nav { order: 3; width: 100%; margin-left: 0; overflow-x: auto; }
-    nav a { white-space: nowrap; }
-    body.chat-on #poll, body.chat-on #proxy, body.chat-on #poll-now, body.chat-on #shutdown, body.chat-on #pause, body.chat-on #notify { display: none; }
-    main { padding: 10px 6px 30px; }
-    .me { max-width: 94%; }
-    .turn { padding: 10px 8px; }
-  }
 </style>
 </head>
 <body>
 <header>
   <h1>😈 pr-daemon</h1>
-  <nav><a href="#" id="tab-status">Status</a><a href="#chat" id="tab-chat" title="Talk to the agent from here: start a feature, ask, steer, and watch it work">Chat</a><a href="#setup" id="tab-setup">Setup</a><a href="#config" id="tab-config">Config</a><a href="/docs" title="The state machines: what the agent label starts, and what watches the PR afterwards">How it works</a><a href="/terminal" target="pr-daemon-terminal" title="A shell on this machine. Close the tab and come back: it is the same shell.">Terminal</a></nav>
+  <nav><a href="#" id="tab-status">Status</a><a href="#setup" id="tab-setup">Setup</a><a href="#config" id="tab-config">Config</a><a href="/docs" title="The state machines: what the agent label starts, and what watches the PR afterwards">How it works</a><a href="/terminal" target="pr-daemon-terminal" title="A shell on this machine. Close the tab and come back: it is the same shell.">Terminal</a></nav>
   <span class="grow"></span>
   <span id="proxy" class="badge" hidden></span>
   <span id="pill" class="badge">…</span>
@@ -215,40 +179,6 @@
   <section>
     <h2>Events</h2>
     <div id="events" class="events"></div>
-  </section>
-</main>
-
-<main id="view-chat" hidden>
-  <section id="chat-list-sec">
-    <h2>Conversations <span class="grow"></span><a href="#chat/new"><button class="primary" style="text-transform:none;letter-spacing:0">New feature</button></a></h2>
-    <div id="chat-list"></div>
-    <div class="foot">Each one is an issue or a PR. A message here goes straight to the agent, with no GitHub comment and no wait for the poll:
-      on an issue it discusses (it reads the code and changes nothing), on a PR it revises the code in the builder's own session.
-      The agent's reply is also posted on GitHub.</div>
-  </section>
-  <section id="chat-new" hidden>
-    <h2><a href="#chat" title="All conversations">←</a> New feature</h2>
-    <div class="form">
-      <label>Repository<select id="new-repo"></select></label>
-      <label>Title<input id="new-title" placeholder="What it is, in a few words"></label>
-      <label>The idea<textarea id="new-body" placeholder="What you want, and why. The agent reads this as its instructions."></textarea></label>
-    </div>
-    <div class="bar">
-      <button class="primary" id="new-discuss" title="Make the issue, then the agent reads the code and replies. Nothing is built until you press Build it.">Discuss first</button>
-      <button id="new-build" title="Make the issue with the label: the agent builds it and opens a PR">Build now</button>
-      <span id="new-msg" class="small"></span>
-    </div>
-    <div class="foot">This makes a GitHub issue as you, with this text. Building it later gives the builder this conversation too.</div>
-  </section>
-  <section id="chat-thread" hidden>
-    <h2 id="chat-head"></h2>
-    <div class="chat-meta" id="chat-meta"></div>
-    <div id="chat-log"></div>
-    <form id="chat-form" class="composer">
-      <textarea id="chat-input" rows="2" placeholder="Write to the agent (⌘/Ctrl+Enter sends)"></textarea>
-      <button class="primary" type="submit">Send</button>
-    </form>
-    <div class="foot" id="chat-where"></div>
   </section>
 </main>
 
@@ -523,7 +453,7 @@ function renderStacks() {
       const url = live ? s.public_url || s.url : "";
       const ch = s.checks_state || "";
       // What happened last on it, so a "no stack" row says why.
-      const last = `<div class="muted" style="font-size:11px">${s.job ? `<a href="#job-${s.job.id}">${esc(s.job.kind)}: ${esc(s.job.state)}</a> · ` : ""}<a href="${esc(chatHash(s.repo, s.issue))}">chat</a></div>`;
+      const last = s.job ? `<div class="muted" style="font-size:11px"><a href="#job-${s.job.id}">${esc(s.job.kind)}: ${esc(s.job.state)}</a></div>` : "";
       const issueCell = `<td>${s.issue === s.pr ? link(s.repo, s.pr, true) : `${link(s.repo, s.issue)}${s.pr ? ` → ${link(s.repo, s.pr, true)}` : ""}`}
           ${s.title ? `<div class="small">${esc(s.title)}</div>` : ""}${last}</td>`;
       // A PR with no stack (torn down before rows were kept) can be started from its branch.
@@ -599,35 +529,35 @@ function mergeCell(s) {
 // the bottom while you're at the bottom, and stays put once you scroll up.
 const AGENT_KINDS = ["build", "adopt", "review", "revise", "discuss", "ci", "merge"];
 const tx = new Map();            // job id → { el, count, top, stick, busy, loaded }
-function attachTx(id, cell, state = S?.jobs.find((x) => x.id === id)?.state, map = tx) {
-  let t = map.get(id);
+function attachTx(id, cell) {
+  let t = tx.get(id);
   if (!t) {
     const el = document.createElement("div");
     el.className = "tx"; el.innerHTML = `<div class="muted small">Loading the transcript…</div>`;
     t = { el, count: 0, top: 0, stick: true, busy: false, loaded: false };
     el.addEventListener("scroll", () => { t.top = el.scrollTop; t.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40; });
-    map.set(id, t);
+    tx.set(id, t);
   }
-  if (t.el.parentNode !== cell) cell.appendChild(t.el);
+  cell.appendChild(t.el);
   t.el.scrollTop = t.stick ? t.el.scrollHeight : t.top;
-  // Once more after it changes state: the last entries land as it finishes.
-  if (!t.loaded || state === "running" || state !== t.state) { t.state = state; loadTx(id, map); }
+  const j = S.jobs.find((x) => x.id === id);
+  if (!t.loaded || j?.state === "running") loadTx(id);
 }
-async function loadTx(id, map = tx) {
-  const t = map.get(id);
+async function loadTx(id) {
+  const t = tx.get(id);
   if (!t || t.busy) return;
   t.busy = true;
   try {
     const r = await api(`/api/jobs/${id}/transcript?from=${t.count}`);
     if (!t.loaded || r.total < t.count) { t.el.innerHTML = ""; t.count = 0; }   // first load, or the log started over
     if (!r.total) {
-      t.el.innerHTML = `<div class="muted small">${t.state === "queued" ? "Not started yet." : t.state === "running" ? "Waiting for the agent…"
+      const j = S.jobs.find((x) => x.id === id);
+      t.el.innerHTML = `<div class="muted small">${j?.state === "queued" ? "Not started yet." : j?.state === "running" ? "Waiting for the agent…"
         : `No transcript${r.file ? ` at ${esc(r.file)}` : ""}. Logs are deleted when the stack is torn down.`}</div>`;
     }
     for (const e of r.entries) addEntry(t.el, e);
     t.count = r.total; t.loaded = true;
     if (t.stick) t.el.scrollTop = t.el.scrollHeight;
-    if (map === chatTx && chatStick && r.entries.length) scrollTo(0, document.body.scrollHeight);
   } catch (e) { t.el.insertAdjacentHTML("beforeend", `<div class="e-error small">${esc(e.message)}</div>`); }
   finally { t.busy = false; }
 }
@@ -660,8 +590,7 @@ function btn(key, label, cls = "", title = "") {
 }
 
 async function refresh() {
-  try { S = await api("/api/status"); render(); renderNotices(); notifyNew(); renderNotifyChecks(); renderToggles();
-    if (location.hash === "#chat") loadThreads(); if (location.hash === "#chat/new") newForm(); }
+  try { S = await api("/api/status"); render(); renderNotices(); notifyNew(); renderNotifyChecks(); renderToggles(); }
   catch (e) { $("pill").textContent = "pr-daemon is not running"; $("pill").className = "badge s-failed"; }
 }
 
@@ -685,7 +614,6 @@ document.addEventListener("click", async (ev) => {
     clearTimeout(armed.get(key)); armed.delete(key);
     if (key.includes("|")) { const [act, repo, branch] = key.split("|"); await api(`/api/stacks/${act}`, "POST", { repo, branch }); }
     else { const [act, id] = key.split("-"); await api(`/api/jobs/${id}/${act}`, "POST"); }
-    if (chat) loadThread();
     return refresh();
   }
   // Selecting text (dragging over an error) ends in a click: don't let it fold the row away.
@@ -943,199 +871,10 @@ $("ntog").onchange = async (e) => {
 $("cfg").addEventListener("input", () => renderToggles());
 $("cfg-revert").addEventListener("click", () => renderToggles());
 
-
-// ---------- chat: talk to the agent from here, with no GitHub round trip ----------
-// #chat lists the conversations, #chat/new starts one (a new issue), and
-// #chat/<owner>/<repo>/<n> is one: every job on the issue and its PR, oldest
-// first, each with what you asked and the agent's live transcript, and a box
-// for the next message. A message goes straight into the queue (discuss on an
-// issue, revise on a PR) in the same Claude session; while the agent works it
-// waits and goes in as the next turn. The page asks every 2s.
-let chat = null;                 // { repo, n } of the open conversation
-let T = null;                    // its last /api/thread answer
-let chatTimer = null;
-let chatStick = true;            // follow the bottom while you are at the bottom
-const chatTx = new Map();        // job id → transcript node, apart from the Work table's
-const chatHide = new Set();      // jobs whose transcript you folded away
-const chatHash = (repo, n) => `#chat/${repo}/${n}`;
-const KIND_SAY = { discuss: "discusses (reads the code, changes nothing)", build: "builds it", revise: "changes the PR", review: "reviews the PR",
-  adopt: "adopts the PR", ci: "fixes failing checks", merge: "merges the base in", restart: "restarts the stack", teardown: "tears down the stack", pull: "pulls from GitHub" };
-
-function chatView(hash) {
-  const parts = hash ? hash.split("/") : [];
-  $("chat-list-sec").hidden = parts.length !== 1;
-  $("chat-new").hidden = parts[1] !== "new";
-  $("chat-thread").hidden = parts.length !== 4;
-  clearInterval(chatTimer); chatTimer = null;
-  if (parts.length === 4) {
-    const next = { repo: `${parts[1]}/${parts[2]}`, n: Number(parts[3]) };
-    if (!chat || chat.repo !== next.repo || chat.n !== next.n) {
-      chat = next; T = null; chatStick = true; chatTx.clear(); chatHide.clear();
-      $("chat-log").innerHTML = `<div class="empty">Loading…</div>`; $("chat-head").textContent = ""; $("chat-meta").innerHTML = "";
-      $("chat-input").value = localStorage.getItem(`draft:${chat.repo}#${chat.n}`) ?? "";
-    }
-    loadThread(); chatTimer = setInterval(loadThread, 2000);
-  } else chat = null;
-  if (parts.length === 1) loadThreads();
-  if (parts[1] === "new") newForm();
-}
-
-async function loadThreads() {
-  let r; try { r = await api("/api/threads"); } catch (e) { $("chat-list").innerHTML = `<div class="empty e-error">${esc(e.message)}</div>`; return; }
-  $("chat-list").innerHTML = r.threads.length ? r.threads.map((t) => `<a class="thread" href="${esc(chatHash(t.repo, t.n))}">
-      <span><b>${esc(t.title || `#${t.n}`)}</b><br><span class="muted small">${esc(t.repo)} #${t.n}${t.pr && t.pr !== t.n ? ` → PR #${t.pr}` : ""}</span></span>
-      <span class="small muted">${t.last ? `<span class="badge s-${esc(t.last.state)}">${esc(t.last.kind)}: ${esc(t.last.state)}</span><br>` : ""}${ago(t.at)}</span></a>`).join("")
-    : `<div class="empty">No conversations yet. Press New feature, or label an issue <span class="badge">${esc(S?.label ?? "agent")}</span> on GitHub.</div>`;
-}
-
-function newForm() {
-  const sel = $("new-repo"), repos = S?.repos ?? [];
-  if ([...sel.options].map((o) => o.value).join() === repos.join()) return;
-  sel.innerHTML = repos.map((r) => `<option>${esc(r)}</option>`).join("");
-  const last = localStorage.getItem("chat-repo");
-  if (last && repos.includes(last)) sel.value = last;
-}
-async function createIssue(build) {
-  const repo = $("new-repo").value, title = $("new-title").value.trim(), body = $("new-body").value.trim();
-  const m = $("new-msg");
-  if (!repo || !title) { m.className = "small msg-bad"; m.textContent = repo ? "Give it a title." : "No repos in the config yet."; return; }
-  m.className = "small"; m.textContent = "Making the issue…";
-  for (const b of ["new-discuss", "new-build"]) $(b).disabled = true;
-  try {
-    const r = await api("/api/thread/new", "POST", { repo, title, body, build });
-    localStorage.setItem("chat-repo", repo);
-    $("new-title").value = ""; $("new-body").value = ""; m.textContent = "";
-    location.hash = chatHash(repo, r.n);
-  } catch (e) { m.className = "small msg-bad"; m.textContent = `Not made: ${e.message}`; }
-  finally { for (const b of ["new-discuss", "new-build"]) $(b).disabled = false; }
-}
-$("new-discuss").onclick = () => createIssue(false);
-$("new-build").onclick = () => createIssue(true);
-
-async function loadThread() {
-  const c = chat; if (!c) return;
-  let r;
-  try { r = await api(`/api/thread?repo=${encodeURIComponent(c.repo)}&n=${c.n}`); }
-  catch (e) { $("chat-where").innerHTML = `<span class="e-error">${esc(e.message)}</span>`; return; }
-  if (chat !== c) return;
-  T = r; renderThread();
-}
-
-function renderThread() {
-  const gh = (n, pr) => `<a href="https://github.com/${esc(T.repo)}/${pr ? "pull" : "issues"}/${n}" target="_blank" rel="noopener">${pr ? "PR" : "issue"} #${n}</a>`;
-  $("chat-head").innerHTML = `<a href="#chat" title="All conversations">←</a> <span style="text-transform:none;letter-spacing:0;color:var(--ink)">${esc(T.title || `#${T.n}`)}</span>`;
-  const busy = T.jobs.some((j) => ["queued", "running"].includes(j.state));
-  $("chat-meta").innerHTML = [
-    `<span class="muted">${esc(T.repo)}</span>`,
-    T.isPr ? gh(T.n, true) : gh(T.n, false) + (T.pr ? ` → ${gh(T.pr, true)}` : ""),
-    T.branch && `<code class="small">${esc(T.branch)}</code>`,
-    T.preview && `<a href="${esc(T.preview)}" target="_blank" rel="noopener">preview ↗</a>`,
-    T.canBuild && `<button class="primary" id="chat-build" title="Adds the ${esc(T.label)} label: the agent builds it, with this conversation, and opens a PR">Build it</button>`,
-  ].filter(Boolean).join("");
-
-  // One node per job, kept across renders: transcripts append, open calls stay open.
-  const log = $("chat-log");
-  if (!T.jobs.length && !T.pending.length) log.innerHTML = `<div class="empty">Nothing yet. Write below to start.</div>`;
-  else log.querySelector(".empty")?.remove();
-  const when = (t) => `<div class="small muted">${new Date(t).toLocaleString()}</div>`;
-  for (const j of T.jobs) {
-    let el = document.getElementById(`cj-${j.id}`);
-    if (!el) {
-      el = document.createElement("div"); el.className = "turn"; el.id = `cj-${j.id}`;
-      el.innerHTML = `<div data-msgs style="display:grid;gap:6px"></div><div class="card-head"></div><div data-slot></div>`;
-      log.insertBefore(el, $("chat-pending"));
-    }
-    el.querySelector("[data-msgs]").innerHTML = j.messages.map((m) => m.text ? `<div class="me${j.withdrawn ? " withdrawn" : ""}">${esc(m.text)}${
-        j.withdrawn ? `<div class="small muted">taken back to edit</div>` : when(m.at)}</div>` : "").join("")
-      + (j.comment ? `<div class="me">${esc(j.comment)}<div class="small muted">on GitHub</div></div>` : "");
-    // Your own message's run: stop it and get the words back to edit or delete.
-    // The agent's session is a fork, so the next message starts from before it.
-    const mine = j.messages.some((m) => m.text) && !j.withdrawn, live = ["running", "queued", "paused"].includes(j.state);
-    const armedW = armed.has(`withdraw-${j.id}`);
-    const btns = [
-      live && mine && `<button data-withdraw="${j.id}" class="${armedW ? "confirm" : ""}" title="Stop this run and put your message back in the box, to edit or delete. The agent's next turn starts from before it.">${armedW ? "Sure? It stops the agent" : "Stop and edit"}</button>`,
-      live && !mine && btn(`cancel-${j.id}`, "Stop", "danger", "Stop this job"),
-      ["paused", "failed", "cancelled"].includes(j.state) && !j.withdrawn && btn(`resume-${j.id}`, "Resume", "", "Continue where it left off"),
-    ].filter(Boolean).join("");
-    const agent = AGENT_KINDS.includes(j.kind), shown = !chatHide.has(j.id);
-    el.querySelector(".card-head").innerHTML = `<span class="badge s-${esc(j.state)}">${esc(j.state)}</span>
-      <span>The agent ${esc(KIND_SAY[j.kind] ?? j.kind)}${j.number !== T.n ? ` <span class="muted">(#${j.number})</span>` : ""}</span>
-      ${j.tokensText && j.tokensText !== "0" ? `<span class="small muted">${esc(j.tokensText)} tokens</span>` : ""}
-      ${agent ? `<button data-show="${j.id}" style="padding:1px 8px" title="Fold or unfold what the agent did">${shown ? "Hide" : "Show"}</button>` : ""}
-      <span class="actions">${btns}</span>
-      ${j.step ? `<div class="reason step" style="flex-basis:100%">▸ ${esc(j.step.label)} · ${dur(Date.now() - j.step.since)}</div>` : ""}
-      ${j.reason ? `<div class="reason" style="flex-basis:100%">${esc(j.reason)}${j.resume_after ? ` · resumes in ${until(j.resume_after)}` : ""}</div>` : ""}`;
-    const slot = el.querySelector("[data-slot]");
-    if (agent && shown) attachTx(j.id, slot, j.state, chatTx);
-    else if (slot.firstChild) slot.innerHTML = "";
-  }
-  let p = $("chat-pending");
-  if (!p) { p = document.createElement("div"); p.id = "chat-pending"; log.appendChild(p); }
-  p.className = T.pending.length ? "turn" : "";
-  p.innerHTML = T.pending.filter((m) => m.text).map((m) => `<div class="me waiting">${esc(m.text)}<div class="small muted">waiting: ${esc(T.target.why ?? "about to start")}</div></div>`).join("")
-    + (T.pending.some((m) => m.text) ? `<div style="justify-self:end"><button data-withdraw="pending" title="Put the waiting message(s) back in the box">Edit</button></div>` : "");
-
-  const t = T.target;
-  $("chat-where").innerHTML = (t.kind === "discuss"
-    ? `Your message goes to a discussion: the agent reads the code and replies here and on issue #${t.number}. It changes nothing.${T.canBuild ? " Press <b>Build it</b> when you agree on a plan." : ""}`
-    : t.kind === "revise" ? `Your message goes to the agent on PR #${t.number}: it changes the code, runs the check and pushes. Its summary is also posted on the PR.`
-    : `Your message waits: ${esc(t.why)}.`)
-    + (busy ? " The agent is working now, so a new message goes in as its next turn." : "");
-  if (chatStick) scrollTo(0, document.body.scrollHeight);
-}
-
-addEventListener("scroll", () => { if (chat) chatStick = innerHeight + scrollY >= document.body.scrollHeight - 80; });
-$("chat-log").addEventListener("click", async (e) => {
-  const b = e.target.closest("button[data-show]");
-  if (b) { const id = Number(b.dataset.show); chatHide.has(id) ? chatHide.delete(id) : chatHide.add(id); renderThread(); }
-  const w = e.target.closest("button[data-withdraw]");
-  if (w) {
-    e.stopPropagation();
-    const pending = w.dataset.withdraw === "pending", id = pending ? 0 : Number(w.dataset.withdraw);
-    const key = `withdraw-${id}`;
-    // A running agent loses its work: that takes a second click, as Stop does.
-    if (!pending && T.jobs.find((j) => j.id === id)?.state === "running" && !armed.has(key)) {
-      armed.set(key, setTimeout(() => { armed.delete(key); renderThread(); }, 3000)); renderThread(); return;
-    }
-    clearTimeout(armed.get(key)); armed.delete(key);
-    w.disabled = true;
-    try {
-      const r = await api("/api/thread/withdraw", "POST", { repo: chat.repo, n: chat.n, job: id || undefined });
-      const box = $("chat-input"), rest = box.value.trim();
-      box.value = [r.text, rest].filter(Boolean).join("\n\n");
-      localStorage.setItem(`draft:${chat.repo}#${chat.n}`, box.value);
-      box.focus(); box.setSelectionRange(box.value.length, box.value.length);
-      $("chat-where").textContent = "Your message is back in the box: edit it and Send, or clear it.";
-      loadThread();
-    } catch (err) { w.disabled = false; $("chat-where").innerHTML = `<span class="e-error">${esc(err.message)}</span>`; }
-  }
-});
-$("chat-meta").addEventListener("click", async (e) => {
-  const b = e.target.closest("#chat-build"); if (!b) return;
-  b.disabled = true; b.textContent = "Labelling…";
-  try { await api("/api/thread/build", "POST", { repo: chat.repo, n: chat.n }); chatStick = true; loadThread(); }
-  catch (err) { b.disabled = false; b.textContent = "Build it"; $("chat-where").innerHTML = `<span class="e-error">${esc(err.message)}</span>`; }
-});
-$("chat-input").addEventListener("input", () => { if (chat) localStorage.setItem(`draft:${chat.repo}#${chat.n}`, $("chat-input").value); });
-$("chat-input").addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); $("chat-form").requestSubmit(); } });
-$("chat-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const text = $("chat-input").value.trim(); if (!text || !chat) return;
-  const b = $("chat-form").querySelector("button"); b.disabled = true;
-  try {
-    await api("/api/thread/message", "POST", { repo: chat.repo, n: chat.n, text });
-    $("chat-input").value = ""; localStorage.removeItem(`draft:${chat.repo}#${chat.n}`);
-    chatStick = true; loadThread();
-  } catch (err) { $("chat-where").innerHTML = `<span class="e-error">Not sent: ${esc(err.message)}</span>`; }
-  finally { b.disabled = false; }
-});
-
 function route() {
   const hash = location.hash.replace(/^#/, "");
-  const view = hash.startsWith("config") ? "config" : hash.startsWith("setup") ? "setup" : hash.startsWith("chat") ? "chat" : "status";
-  document.body.classList.toggle("chat-on", view === "chat");
-  chatView(view === "chat" ? hash : "");
-  for (const v of ["status", "chat", "setup", "config"]) {
+  const view = hash.startsWith("config") ? "config" : hash.startsWith("setup") ? "setup" : "status";
+  for (const v of ["status", "setup", "config"]) {
     $(`view-${v}`).hidden = v !== view;
     $(`tab-${v}`).className = v === view ? "on" : "";
   }
